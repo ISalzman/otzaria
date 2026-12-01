@@ -42,21 +42,6 @@ jobs:
             libwebkit2gtk-4.1-dev libsecret-1-dev openjdk-17-jdk-headless
           git config --global --add safe.directory '*'
 
-      - name: Download prebuilt WPE runtime SDK
-        shell: bash
-        env:
-          WPE_RUNTIME_VERSION: "2.48.7"
-          WPE_RUNTIME_SHA256: "ca7e706c0ec2f66623fede2c369e3e13339448843e125f2ccd1553f4a3c4bcaf"
-        run: |
-          WPE_RUNTIME_ASSET="wpe-runtime-${WPE_RUNTIME_VERSION}-linux-${{ matrix.arch }}.tar.zst"
-
-          bash tool/ci/download_verified_wpe_sdk.sh \
-            "${{ matrix.arch }}" "${WPE_RUNTIME_VERSION}" "${WPE_RUNTIME_SHA256}" "/tmp/${WPE_RUNTIME_ASSET}"
-
-          mkdir -p /opt
-          tar xf "/tmp/${WPE_RUNTIME_ASSET}" --zstd -C /opt
-          cat /opt/wpe-sdk/VERSIONS 2>/dev/null
-
       - name: Clone repository
         uses: actions/checkout@v7
 
@@ -79,6 +64,21 @@ jobs:
           channel: stable
           flutter-version: 3.47.9
           cache: true
+
+      - name: Download prebuilt WPE runtime SDK
+        shell: bash
+        env:
+          WPE_RUNTIME_VERSION: "2.48.7"
+          WPE_RUNTIME_SHA256: "ca7e706c0ec2f66623fede2c369e3e13339448843e125f2ccd1553f4a3c4bcaf"
+        run: |
+          WPE_RUNTIME_ASSET="wpe-runtime-${WPE_RUNTIME_VERSION}-linux-${{ matrix.arch }}.tar.zst"
+
+          bash tool/ci/download_verified_wpe_sdk.sh \
+            "${{ matrix.arch }}" "${WPE_RUNTIME_VERSION}" "${WPE_RUNTIME_SHA256}" "/tmp/${WPE_RUNTIME_ASSET}"
+
+          mkdir -p /opt
+          tar xf "/tmp/${WPE_RUNTIME_ASSET}" --zstd -C /opt
+          cat /opt/wpe-sdk/VERSIONS 2>/dev/null
 
       - name: Download bundled plugins for Linux packages
         run: bash installer/download_bundled_plugins.sh linux
