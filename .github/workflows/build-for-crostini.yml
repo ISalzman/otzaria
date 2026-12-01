@@ -94,7 +94,7 @@ jobs:
           dart run tool/generate_search_index.dart
           dart run tool/generate_settings_l10n.dart
 
-      - name: Build the search engine
+      - name: Ensure search engine is built from source
         run: |
           # Enable building the search engine from source
           #printf '%s\n' 'use_precompiled_binaries: false' > cargokit_options.yaml
