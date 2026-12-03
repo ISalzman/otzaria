@@ -117,12 +117,14 @@ import 'package:otzaria/text_book/utils/link_processing.dart'
 import 'package:otzaria/widgets/feedback/loading_indicator.dart';
 import 'package:otzaria/widgets/widgets_exports.dart';
 import 'package:otzaria/widgets/navigation/nav_panel_search.dart';
+import 'package:otzaria/widgets/layout/side_pane_specs.dart';
 import 'package:otzaria/widgets/navigation/nav_side_panel.dart';
 import 'package:otzaria/widgets/navigation/app_top_bar.dart';
 
 /// המקום המינימלי לתוכן הספר כדי שחלונית הניווט תידחק ליד התוכן. מתחת לזה
 /// היא נפתחת כ-overlay.
-const double _kNavMinMainContentWidth = 520;
+final double _kNavMinMainContentWidth =
+    SidePaneSpecs.textReaderNav.minMainContentWidth;
 
 // קבועים למצבי תצוגה (למניעת magic strings)
 const String _viewModeSplit = 'split';
@@ -982,11 +984,13 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
                           ),
                         ),
                       ],
-                      center: Text(
-                        widget.tab.book.title,
-                        style: AppTopBar.titleStyle(context),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      center: AppTopBarTitle(
+                        child: Text(
+                          widget.tab.book.title,
+                          style: AppTopBar.titleStyle(context),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                     Expanded(
@@ -1114,16 +1118,31 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
 
   Widget _buildAppBar(BuildContext context, TextBookLoaded state) =>
       ListenableBuilder(
-        listenable: PluginTextReaderRegistry.instance,
+        // ההיסטוריה: שורת "חזרה" ב"עוד ⋮" פעילה רק כשיש לאן לחזור.
+        listenable: Listenable.merge([
+          PluginTextReaderRegistry.instance,
+          widget.tab.lines.history,
+        ]),
         builder: (context, _) => _buildReaderAppBar(context, state),
       );
 
   Widget _buildReaderAppBar(BuildContext context, TextBookLoaded state) {
     return AppTopBar(
       minCenterWidth: ReaderNavCenter.minTitleWidth,
+      // פעולות ההתחלה שמקופלות ב"עוד ⋮" נכנסות לתפריט פעולות הקורא (כפתור ⋮
+      // אחד), ולא לכפתור ⋮ שני לידו.
+      mergeFoldedIntoTrailingMenu: true,
       leadingItems: [
         AppTopBarItem(widget: _buildMenuButton(context, state)),
         AppTopBarItem(
+          priority: AppTopBarPriority.normal,
+          menuAction: AppTopBarMenuAction(
+            label: context.settingsText('חזרה למיקום הקודם'),
+            icon: FluentIcons.arrow_left_24_regular,
+            onPressed: widget.tab.lines.history.value.back == null
+                ? null
+                : () => unawaited(widget.tab.lines.goBack()),
+          ),
           widget: ReaderBackButton(
             lines: widget.tab.lines,
             describe: (anchor) =>
@@ -1132,7 +1151,16 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
           ),
         ),
         if (state.showPageShapeView)
-          AppTopBarItem(widget: _buildPageShapeSettingsButton(context, state)),
+          AppTopBarItem(
+            // בחלונית צרה מאוד זה הראשון שעובר ל"עוד ⋮": הניווט והנעיצה קודמים.
+            priority: AppTopBarPriority.low,
+            menuAction: AppTopBarMenuAction(
+              label: 'הגדרות צורת הדף',
+              icon: FluentIcons.settings_24_regular,
+              onPressed: () => _pageShapeOpenSettingsNotifier.value++,
+            ),
+            widget: _buildPageShapeSettingsButton(context, state),
+          ),
       ],
       center: widget.isInCombinedView
           ? _buildTitle(state, textAlign: TextAlign.center)
@@ -1170,19 +1198,35 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
     );
   }
 
+  /// כותרת הסרגל. גובה הסרגל קבוע, ולכן היא גדלה עם הגדלת הטקסט רק עד
+  /// [AppTopBar.maxTextScale].
   Widget _buildTitle(
     TextBookLoaded state, {
     TextAlign textAlign = TextAlign.end,
+  }) => AppTopBarTitle(child: _buildTitleContent(state, textAlign: textAlign));
+
+  Widget _buildTitleContent(
+    TextBookLoaded state, {
+    required TextAlign textAlign,
   }) {
     final currentTitle = state.currentTitle;
     if (currentTitle == null) return const SizedBox.shrink();
+
+    final firstVisible = state.visibleIndices.firstOrNull;
+    final headings = firstVisible == null
+        ? const <String>[]
+        : headingPathFromTocList(firstVisible, state.tableOfContents);
+    final displayHeadings = headings.join(', ') == currentTitle
+        ? deduplicateDisplayHeadings(headings)
+        : null;
+    final displayReference = displayHeadings?.join(', ') ?? currentTitle;
 
     final holyNameStyle = state.bodyDisplayProfile.holyName.style;
     String hideHolyNames(String text) => holyNameStyle == null
         ? text
         : replaceHolyNames(text, style: holyNameStyle);
 
-    final fullTitle = addBookTitleToRef(currentTitle, state.book.title);
+    final fullTitle = addBookTitleToRef(displayReference, state.book.title);
     final displayText = hideHolyNames(fullTitle);
 
     // בכרטיסייה של נוסח חלופי הכותרת זהה לזו של הנוסח הראשי; שם המהדורה הוא מה
@@ -1213,6 +1257,8 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
         final location = displayText.startsWith(namePrefix)
             ? displayText.substring(namePrefix.length)
             : null;
+        final hasSubtitle = subtitle != null && subtitle.isNotEmpty;
+        var subtitleFits = true;
         final bool titleOverflows;
         var hasSeparateLocation = false;
         ElidedTitle? elided;
@@ -1227,24 +1273,30 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
             hasSeparateLocation =
                 locationWidth + painter.width <= constraints.maxWidth;
           }
-          final firstVisible = state.visibleIndices.firstOrNull;
-          if (!hasSeparateLocation && titleOverflows && firstVisible != null) {
-            final headings = headingPathFromTocList(
-              firstVisible,
-              state.tableOfContents,
-            );
-            if (headings.join(', ') == currentTitle) {
-              final titleHeadings = [
-                if (fullTitle != currentTitle) state.book.title,
-                ...headings,
-              ].map(hideHolyNames).toList();
-              if (titleHeadings.join(', ') == displayText) {
-                elided = startTruncatedTitle(titleHeadings, (text) {
-                  measure(text);
-                  return !painter.didExceedMaxLines;
-                });
-              }
+          if (!hasSeparateLocation &&
+              titleOverflows &&
+              displayHeadings != null) {
+            final titleHeadings = [
+              if (fullTitle != displayReference) state.book.title,
+              ...displayHeadings,
+            ].map(hideHolyNames).toList();
+            if (titleHeadings.join(', ') == displayText) {
+              elided = startTruncatedTitle(titleHeadings, (text) {
+                measure(text);
+                return !painter.didExceedMaxLines;
+              });
             }
+          }
+          // המחבר נשאר מתחת לכותרת רק כששתי השורות נכנסות בגובה שהסרגל נותן
+          // (הוא קבוע, והגדלת הטקסט מגדילה את השורות). בלי מקום הוא נשאר ב-tooltip.
+          if (hasSubtitle && constraints.hasBoundedHeight) {
+            measure(displayText);
+            final titleHeight = painter.height;
+            painter
+              ..text = TextSpan(text: subtitle, style: authorStyle)
+              ..layout(maxWidth: constraints.maxWidth);
+            subtitleFits =
+                titleHeight + painter.height <= constraints.maxHeight;
           }
         } finally {
           painter.dispose();
@@ -1283,7 +1335,7 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
             : _ElidedTitleSelection(elided: elided, child: title);
 
         // אם יש מחבר (או שם מהדורה), מציגים אותו מתחת לכותרת
-        final child = subtitle != null && subtitle.isNotEmpty
+        final child = hasSubtitle && subtitleFits
             ? Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1300,7 +1352,7 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
               )
             : titleWidget;
 
-        if (titleOverflows) {
+        if (titleOverflows || (hasSubtitle && !subtitleFits)) {
           return Tooltip(
             message: subtitle != null ? '$displayText\n$subtitle' : displayText,
             child: child,
@@ -1338,6 +1390,7 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
       builder: (context, _) => Consumer<ShamorZachorDataProvider>(
         builder: (context, _, _) => ResponsiveActionBar(
           key: const ValueKey('responsive_actions'),
+          absorbTopBarFolds: true,
           overflowMenuOffset: const Offset(0, 8),
           overflowButtonKey: TourTargetsScope.enabledOf(context)
               ? tourKeys.textBookOverflow
@@ -2181,7 +2234,7 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
       widget: BarButton.icon(
         tooltip: tooltip,
         icon: FluentIcons.split_vertical_24_regular,
-        label: title,
+        label: companionLabelOf(title),
         selected: open != null,
         compact: AppDensity.of(context).isCompact,
         onPressed: toggle,
@@ -2238,14 +2291,24 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
   }
 
   Future<void> _openTurShulchanAruchPair() async {
+    final tab = widget.tab;
+    final anchor = tab.readingAnchor;
     final target = await resolveTurShulchanAruchTarget(
-      widget.tab.book,
-      widget.tab.index,
+      tab.book,
+      tab.index,
       _turShulchanAruchPairs,
+      lineContent: (line) => switch (tab.blocState) {
+        final TextBookLoaded s
+            when line < s.content.length && s.isContentLineLoaded(line) =>
+          s.content[line],
+        _ => null,
+      },
+      anchor: anchor,
+      anchorTolerance: tab.lines.anchorFractionTolerance(anchor.line),
     );
-    if (!mounted) return;
+    if (!mounted || !identical(widget.tab, tab)) return;
     if (target == null) {
-      UiSnack.show(TextBookMessages.pairedBookLocationNotFound);
+      UiSnack.showWarning(TextBookMessages.pairedBookLocationNotFound);
       return;
     }
     openBook(
@@ -2257,6 +2320,7 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
       requiresStableLayout: true,
       insertAdjacent: true,
       navigateToPositionIfReused: true,
+      markerReference: target.markerReference,
     );
   }
 
@@ -2380,8 +2444,8 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
         child: _buildHTMLViewer(state),
       ),
       isResizable: true,
-      minPaneWidth: 200,
-      maxPaneWidth: 600,
+      minPaneWidth: SidePaneSpecs.textReaderNav.minPaneWidth,
+      maxPaneWidth: SidePaneSpecs.textReaderNav.maxPaneWidth,
       onPaneWidthChanged: (nextWidth) {
         _sidebarWidth.value = nextWidth;
       },
