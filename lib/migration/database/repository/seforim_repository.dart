@@ -1274,13 +1274,31 @@ class SeforimRepository {
 
   // --- Lines ---
 
-  /// Checks for embedded text without reading the book or relying on totalLines.
-  Future<bool> hasStoredLines(int bookId) async {
-    if (!(await _capabilities).hasLines) return false;
+  /// בודק קיום שורות מוטמעות. [uniqueTitle] דורש יעד יחיד לקישור ללא מזהה.
+  Future<bool> hasStoredLines(
+    int bookId, {
+    String? uniqueTitle,
+    int? categoryId,
+  }) async {
+    final caps = await _capabilities;
+    if (!caps.hasLines) return false;
     final db = await _database.database;
-    return db.select('SELECT 1 FROM line WHERE bookId = ? LIMIT 1', [
-      bookId,
-    ]).isNotEmpty;
+    final matchCategory = categoryId != null && caps.hasBookCategories;
+    final uniqueTitleClause = uniqueTitle == null
+        ? ''
+        : 'AND NOT EXISTS (SELECT 1 FROM book WHERE title = ? AND id <> ? '
+              '${matchCategory ? 'AND categoryId = ?' : ''}) ';
+    return db.select(
+      'SELECT 1 FROM line WHERE bookId = ? ${uniqueTitleClause}LIMIT 1',
+      [
+        bookId,
+        if (uniqueTitle != null) ...[
+          uniqueTitle,
+          bookId,
+          if (matchCategory) categoryId,
+        ],
+      ],
+    ).isNotEmpty;
   }
 
   Future<Line?> getLineByIndex(int bookId, int lineIndex) async {
@@ -3300,9 +3318,15 @@ extension BookAcronymRepository on SeforimRepository {
     );
     final literal = search(tokens);
     final numeralTokens = findRefOrdinalsAsNumerals(tokens);
-    return identical(numeralTokens, tokens) || literal.isNotEmpty
-        ? literal
-        : search(numeralTokens);
+    final chapterTokens = altTocChapterQueryTokens(numeralTokens);
+    final hasOrdinals = !identical(numeralTokens, tokens);
+    if ((!hasOrdinals && chapterTokens == null) || literal.isNotEmpty) {
+      return literal;
+    }
+    final numerals = hasOrdinals ? search(numeralTokens) : literal;
+    return chapterTokens == null || (hasOrdinals && numerals.isNotEmpty)
+        ? numerals
+        : search(chapterTokens);
   }
 
   Iterable<T> _searchAltTocTokens<T>(
@@ -3414,16 +3438,20 @@ extension BookAcronymRepository on SeforimRepository {
     final key = (bookId, false);
     final cached = _altTocCache.remove(key);
     if (cached != null) return _altTocCache[key] = cached;
-    if (!(await _capabilities).hasAltToc) return const [];
+    final capabilities = await _capabilities;
+    if (!capabilities.hasAltToc) return const [];
 
     final db = await _database.database;
+    final numbered = capabilities.hasAltTocEntryNumber;
 
     final rawEntries = db
         .select(
           '''
-        SELECT e.id, t.text, e.level, e.lineId, e.parentId, e.textId
+        SELECT e.id, t.text, e.level, e.lineId, e.parentId, e.textId,
+          ${numbered ? 'n.number' : 'NULL'} AS number
         FROM alt_toc_entry e
         JOIN tocText t ON e.textId = t.id
+        ${numbered ? "LEFT JOIN alt_toc_entry_number n ON n.altTocEntryId = e.id AND typeof(n.number) = 'integer' AND n.number > 0" : ''}
         WHERE e.structureId IN (
             SELECT id FROM alt_toc_structure WHERE bookId = ?
         )
@@ -3458,10 +3486,11 @@ extension BookAcronymRepository on SeforimRepository {
         segment: lineId == null ? 0 : (lineIndexes[lineId] ?? 0),
         level: row['level'] as int,
         dbLineId: lineId ?? 0,
-        ownTokens: tokens.ownTokens(
-          row['textId'] as int,
-          row['text'] as String,
+        ownTokens: withChapterNumber(
+          tokens.ownTokens(row['textId'] as int, row['text'] as String),
+          row['number'] as int?,
         ),
+        chapter: row['number'] as int?,
       );
     }
 
@@ -3577,6 +3606,7 @@ final class AltTocIndexEntry implements _TocSpan {
     required this.level,
     required this.dbLineId,
     required this.ownTokens,
+    this.chapter,
   });
 
   /// `alt_toc_entry.id`.
@@ -3597,6 +3627,11 @@ final class AltTocIndexEntry implements _TocSpan {
   /// טוקני [text] המנורמלים; רשימה אחת לכל טקסט חוזר.
   final List<String> ownTokens;
 
+  /// מספר הפרק מ-`alt_toc_entry_number`; כבר כלול ב-[ownTokens].
+  final int? chapter;
+
+  int? get _pathChapter => chapter ?? parent?._pathChapter;
+
   String get _path {
     final parentPath = parent?._path ?? '';
     return parentPath.isEmpty ? text : '$parentPath $text';
@@ -3612,6 +3647,7 @@ final class AltTocIndexEntry implements _TocSpan {
     'segment': segment,
     'level': level,
     'dbLineId': dbLineId,
+    'chapter': ?_pathChapter,
   };
 }
 

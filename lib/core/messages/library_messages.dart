@@ -86,7 +86,10 @@ abstract class LibraryMessages {
       'תוצאת החיפוש שייכת לאינדקס ישן. יש לעדכן את אינדקס החיפוש.';
 
   static const String searchResultContentDrifted =
-      'תוכן הספר השתנה מאז עדכון האינדקס — מומלץ לעדכן את אינדקס החיפוש.';
+      'תוכן הספר השתנה. אפשר לרענן ספרים שהשתנו באמצעות „עדכן” '
+      'בהגדרות הספרייה, ללא איפוס האינדקס.';
+
+  static const String updateSearchIndex = 'עדכן אינדקס';
 
   static String indexingCompleted(List<IndexingFailure> failures) {
     if (failures.isEmpty) return 'האינדוקס הושלם.';
@@ -122,6 +125,15 @@ abstract class LibraryMessages {
   static const String searchError = 'אירעה שגיאה בעת החיפוש';
 
   static const String loadMoreResultsError = 'אירעה שגיאה בטעינת תוצאות נוספות';
+
+  static const String searchResultsExportWriteError =
+      'לא ניתן להעתיק או לשמור את תוצאות החיפוש';
+
+  static const String searchResultsPrintOpenError =
+      'לא ניתן לפתוח את תוצאות החיפוש להדפסה';
+
+  static const String searchResultsPrintTooLarge =
+      'פלט ההדפסה גדול מדי. צמצם את החיפוש ונסה שוב.';
 
   // ===== ניווט =====
   static String bookNotFoundById(Object bookId) =>
@@ -175,6 +187,13 @@ abstract class LibraryMessages {
   static const String updateDownloadError = 'שגיאה בהורדת העדכון';
 
   static const String libraryDownloadFailed = 'הורדת הספרייה נכשלה. נסו שוב.';
+
+  /// סינון או אנטי-וירוס שמפענח HTTPS בלי שתעודתו מותקנת; ניסיון חוזר לא יעזור.
+  static const String libraryDownloadCertificateRejected =
+      'החיבור המאובטח לשרת ההורדה נחסם במחשב או ברשת. '
+      'אם יש סינון אינטרנט (שאינו נטפרי) או אנטי-וירוס שסורק חיבורים מאובטחים, '
+      'התקינו את תעודת האבטחה שלו או בקשו ממנו לאפשר את ההורדה, ונסו שוב. '
+      'אפשר גם להוריד במסייע ההורדה ולבחור את התיקייה שהוכנה.';
 
   static const String updateInstallerLaunchError = 'שגיאה בהפעלת מתקין העדכון';
 

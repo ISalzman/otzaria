@@ -24,6 +24,7 @@ import 'package:otzaria/data/data_providers/scan_result.dart';
 import 'package:otzaria/data/data_providers/book_text_reader.dart';
 import 'package:otzaria/data/data_providers/db_read_worker.dart';
 import 'package:otzaria/data/data_providers/library_provider.dart';
+import 'package:otzaria/data/data_providers/missing_link_file_log.dart';
 import 'package:otzaria/data/data_providers/official_catalog_rows.dart';
 import 'package:otzaria/data/data_providers/pending_attached_catalog.dart';
 import 'package:otzaria/data/data_providers/sqlite_data_provider.dart';
@@ -5273,6 +5274,7 @@ class DatabaseLibraryProvider implements LibraryProvider, LinkLinesProvider {
           if (resolvedBook != null) break findBook;
         }
       }
+      final foundInCandidates = resolvedBook != null;
       for (final title in targetTitles) {
         if (resolvedBook != null) break;
         resolvedBook = await BookDatabaseResolver.resolveLegacyOfficialBook(
@@ -5304,22 +5306,98 @@ class DatabaseLibraryProvider implements LibraryProvider, LinkLinesProvider {
               !await resolvedBook.repository.hasStoredLines(dbBook.id));
       if (readFromFile) {
         final file = File(dbBook.filePath!);
-        if (!await file.exists()) {
-          return [
-            (lineIndex: link.index2 - 1, content: 'שגיאה: הקובץ לא נמצא'),
-          ];
+        final fileExists = resolvedBook.source.isAttached
+            ? await file.exists()
+            : await _linkFileExists(file);
+        if (fileExists) {
+          // הווריאנט המלא כבר במטמון הקורא; וריאנט נפרד מכפיל את הטקסט
+          // ב-cache.db ומחליף את תמונת המפרש בתג תמונה ריק.
+          final text =
+              await readFileBackedBookText(
+                file,
+                dbBook.fileType,
+                dbBook.title,
+              ) ??
+              '';
+          final start = link.index2 - 1;
+          final lines = linkLinesFromText(text, start, link.index2End);
+          if (lines == null) {
+            return [
+              (lineIndex: link.index2 - 1, content: 'שגיאה: אינדקס מחוץ לטווח'),
+            ];
+          }
+          return lines;
         }
-        // הווריאנט המלא כבר במטמון הקורא; וריאנט נפרד מכפיל את הטקסט
-        // ב-cache.db ומחליף את תמונת המפרש בתג תמונה ריק.
-        final text =
-            await readFileBackedBookText(file, dbBook.fileType, dbBook.title) ??
-            '';
-        final start = link.index2 - 1;
-        final lines = linkLinesFromText(text, start, link.index2End);
-        if (lines == null) {
-          return [
-            (lineIndex: link.index2 - 1, content: 'שגיאה: אינדקס מחוץ לטווח'),
-          ];
+
+        final missingFile = [
+          (lineIndex: link.index2 - 1, content: 'שגיאה: הקובץ לא נמצא'),
+        ];
+        Future<void> logMissingFile() async {
+          if (resolvedBook!.source.isAttached) {
+            try {
+              if (await _linkFileExists(file)) return;
+            } catch (_) {
+              return;
+            }
+          }
+          await MissingLinkFileLog.record(
+            link: link,
+            resolved: resolvedBook!,
+            viaLegacyTitle: !foundInCandidates,
+          );
+        }
+
+        final targetBookId = link.targetBookId;
+        final targetCategoryId = link.targetCategoryId;
+        final targetFileType = link.targetFileType;
+        // קישור בלי קובץ יכול לקרוא רק מהספר שאליו הפנו האינדקסים שלו.
+        if (resolvedBook.source != link.targetSource ||
+            resolvedBook.source.isAttached ||
+            (targetBookId != null && dbBook.id != targetBookId) ||
+            (targetCategoryId != null &&
+                dbBook.categoryId != targetCategoryId) ||
+            (targetFileType != null &&
+                documentFormatFromFileType(targetFileType) != dbBookFormat)) {
+          unawaited(logMissingFile());
+          return missingFile;
+        }
+        if (resolvedBook.source.isOfficial) {
+          if (_sqliteProvider.isClosedForExternalWrite ||
+              !identical(_sqliteProvider.repository, resolvedBook.repository)) {
+            unawaited(logMissingFile());
+            return [
+              (lineIndex: link.index2 - 1, content: 'שגיאה: מאגר לא מאותחל'),
+            ];
+          }
+          final lines = await _officialLinkContentOnWorker(
+            link,
+            dbBook.title,
+            missingFileBookId: dbBook.id,
+          );
+          if (lines == null ||
+              lines.isEmpty ||
+              lines.any((line) => line.content.startsWith('שגיאה'))) {
+            unawaited(logMissingFile());
+          }
+          return lines ?? missingFile;
+        }
+        if (!await resolvedBook.repository.hasStoredLines(
+          dbBook.id,
+          uniqueTitle: targetBookId == null ? dbBook.title : null,
+          categoryId: targetCategoryId,
+        )) {
+          unawaited(logMissingFile());
+          return missingFile;
+        }
+        final lines = await linkSourceLinesFromDb(
+          resolvedBook.repository,
+          dbBook.id,
+          link.index2,
+          link.index2End,
+        );
+        if (lines.isEmpty ||
+            lines.any((line) => line.content.startsWith('שגיאה'))) {
+          unawaited(logMissingFile());
         }
         return lines;
       }
@@ -5338,12 +5416,23 @@ class DatabaseLibraryProvider implements LibraryProvider, LinkLinesProvider {
     }
   }
 
+  static Future<bool> _linkFileExists(File file) async {
+    // File.exists מחזיר false גם כשאין הרשאת גישה לנתיב.
+    try {
+      await file.length();
+      return true;
+    } on PathNotFoundException {
+      return false;
+    }
+  }
+
   /// תוכן קישור לספר ב-seforim.db, מה-[DbReadWorker] במקום על ה-UI isolate.
   /// null — הספר אינו שם או שהוא ספר קבצים: המסלול הישיר ממשיך.
   Future<List<LinkContentLine>?> _officialLinkContentOnWorker(
     Link link,
-    String targetTitle,
-  ) async {
+    String targetTitle, {
+    int? missingFileBookId,
+  }) async {
     final dbPath = _sqliteProvider.dbPath;
     if (!link.targetSource.isOfficial || dbPath.isEmpty) return null;
     try {
@@ -5354,6 +5443,10 @@ class DatabaseLibraryProvider implements LibraryProvider, LinkLinesProvider {
         'index2': link.index2,
         'index2End': link.index2End,
         'includeLines': true,
+        if (missingFileBookId != null) ...{
+          'missingFileBookId': missingFileBookId,
+          'checkUniqueTitle': link.targetBookId == null,
+        },
       }) as Map;
       return (result['lines'] as List?)?.cast<LinkContentLine>();
     } on DbReadWorkerSuspended {
