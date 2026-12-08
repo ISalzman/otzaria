@@ -125,7 +125,7 @@ class PluginProtocolRegistrationService {
       'flutter_assets',
       'assets',
       'icon',
-      'icon.png',
+      'icon_256.png',
     );
     final existingEntry = await desktopFile.exists()
         ? utf8.decode(await desktopFile.readAsBytes(), allowMalformed: true)
@@ -311,13 +311,16 @@ class PluginProtocolRegistrationService {
       '[Desktop Entry]',
       'Version=1.0',
       'Type=Application',
+      'GenericName=Hebrew Library',
       'Name=Otzaria',
       'Name[he]=אוצריא',
-      'Exec="$executable" %u',
+      'Exec=$executable %u',
       'Terminal=false',
       'MimeType=${mimeTypes.join(';')};',
+      'Keywords=Hebrew;Books;Library;Jewish;Text;',
       'Categories=Education;Utility;',
       'StartupNotify=true',
+      'StartupWMClass=Otzaria',
       if (iconPath != null && iconPath.trim().isNotEmpty) 'Icon=$iconPath',
     ];
 
