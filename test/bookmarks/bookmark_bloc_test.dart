@@ -5,6 +5,8 @@ import 'package:otzaria/bookmarks/models/bookmark_group.dart';
 import 'package:otzaria/bookmarks/repository/bookmark_repository.dart';
 import 'package:otzaria/models/book_source.dart';
 import 'package:otzaria/models/books.dart';
+import 'package:otzaria/text_book/utils/reading_position.dart';
+import 'package:otzaria/tzurat_hadaf/models/talmud_daf_ref.dart';
 import 'package:otzaria/workspaces/workspace_scope.dart';
 
 // ─── Fake repository ─────────────────────────────────────────────────────────
@@ -535,6 +537,30 @@ void main() {
   });
 
   group('הפרדה לפי שולחן עבודה', () {
+    test(
+      'split-line pages have distinct bookmarks, including shared ones',
+      () async {
+        final bloc = await _makeBloc();
+        addTearDown(bloc.close);
+        bool add(String page, {String? workspace}) => bloc.addBookmark(
+          ref: 'ברכות ב',
+          book: _book(),
+          index: 10,
+          workspaceId: workspace,
+          readingAnchor: ReadingAnchor(
+            line: 10,
+            viewHint: TalmudDafRef('volume', page).viewHint,
+          ),
+        );
+        expect(add('page-one'), isTrue);
+        expect(add('page-two'), isTrue);
+        expect(add('page-one', workspace: 'a'), isFalse);
+        expect(add('page-two'), isFalse);
+        await Future<void>.delayed(Duration.zero);
+        expect(bloc.state.bookmarks, hasLength(2));
+      },
+    );
+
     test('addBookmark שומר את workspaceId של השולחן', () async {
       final bloc = await _makeBloc();
 
@@ -778,34 +804,16 @@ void main() {
       expect(bm.historyKey, isNot(anotherQuery.historyKey));
     });
 
-    test('fromJson מטפל ב-commentatorsToShow חסר', () {
-      final json = {
+    test('fromJson בלי שדות אופציונליים — ברירות המחדל', () {
+      final bm = Bookmark.fromJson({
         'ref': 'א',
         'index': 0,
         'book': _book().toJson(),
-      };
-      final bm = Bookmark.fromJson(json);
+      });
       expect(bm.commentatorsToShow, isEmpty);
-    });
-
-    test('fromJson מטפל ב-isSearch חסר (ברירת מחדל false)', () {
-      final json = {
-        'ref': 'א',
-        'index': 0,
-        'book': _book().toJson(),
-      };
-      final bm = Bookmark.fromJson(json);
       expect(bm.isSearch, isFalse);
-    });
-
-    test('fromJson מטפל ב-targetKind חסר (ברירת מחדל book)', () {
-      final json = {
-        'ref': 'א',
-        'index': 0,
-        'book': _book().toJson(),
-      };
-      final bm = Bookmark.fromJson(json);
       expect(bm.targetKind, BookmarkTargetKind.book);
+      expect(bm.createdAt, isNull);
     });
 
     test('toJson/fromJson שומרים createdAt', () {
@@ -818,16 +826,6 @@ void main() {
       );
       final restored = Bookmark.fromJson(original.toJson());
       expect(restored.createdAt, created);
-    });
-
-    test('fromJson מטפל ב-createdAt חסר (ברירת מחדל null)', () {
-      final json = {
-        'ref': 'א',
-        'index': 0,
-        'book': _book().toJson(),
-      };
-      final bm = Bookmark.fromJson(json);
-      expect(bm.createdAt, isNull);
     });
   });
 }

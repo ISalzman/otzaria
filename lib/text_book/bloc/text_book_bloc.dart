@@ -848,6 +848,7 @@ class TextBookBloc extends Bloc<TextBookEvent, TextBookState> {
     Emitter<TextBookState> emit,
   ) async {
     TextBook book;
+    Future<EnrichedBookData>? enrichment;
     String searchText;
     Object? searchTextSource;
     String highlightText = '';
@@ -1131,6 +1132,12 @@ class TextBookBloc extends Bloc<TextBookEvent, TextBookState> {
                 : patch,
           );
       if (initialShowFixedPageView || resolveFixedPageDefault) {
+        // ספר שנפתח מקישור מגיע בלי מזהה, וצורת הדף מזהה מסכת לפיו.
+        if (book.id == null && TalmudDafAvailability.isCandidate(book)) {
+          enrichment = enrichHeCategories(book);
+          final id = (await enrichment).resolvedId;
+          if (id != null) book = book.copyWith(id: id);
+        }
         initialShowFixedPageView = await TalmudDafAvailability.canOpen(
           book,
           tableOfContents,
@@ -1352,7 +1359,7 @@ class TextBookBloc extends Bloc<TextBookEvent, TextBookState> {
         _loadCommentatorsInBackground(book);
       }
 
-      _enrichHeCategoriesInBackground(book);
+      _enrichHeCategoriesInBackground(book, enrichment);
       _loadDivineNamesInBackground(book);
     } catch (e, st) {
       debugPrint('Error loading textbook: $e\n$st');
@@ -1531,6 +1538,8 @@ class TextBookBloc extends Bloc<TextBookEvent, TextBookState> {
       showPageShapeView: legacyColumns,
       showLeftPane: legacyColumns == true ? false : null,
       selectedIndex: current.selectedIndex,
+      // בחירה מהתצוגה הקודמת אינה קיימת בתצוגה החדשה.
+      clearSelectedText: current.showFixedPageView != event.show,
     );
     emit(updated);
     _loadLinksInBackground(updated.book, updated.visibleIndices, force: true);
@@ -1804,14 +1813,11 @@ class TextBookBloc extends Bloc<TextBookEvent, TextBookState> {
       }
 
       int? index = currentState.selectedIndex;
-      if (index != null &&
-          !event.visibleIndecies.contains(index) &&
-          event.visibleIndecies.isNotEmpty) {
-        // כמה שורות הקטע הנבחר יצא מעבר לקצה הקרוב של החלון הנראה. נמדד מול
-        // הקטע עצמו (עוגן יציב) ולא מהשורה הקודמת, אחרת בגלילה רציפה כל אירוע
-        // זז מעט והבחירה לא משתחררת. מול הקצה הקרוב כדי שיהיה סימטרי בשני הכיוונים.
+      final headingEnd = currentState.selectedHeadingSectionEnd;
+      if (index != null && event.visibleIndecies.isNotEmpty) {
+        // מודדים מהקצה הקרוב של הבחירה. גלילה בתוך קטע כותרת אינה מתרחקת ממנו.
         final distance = index < event.visibleIndecies.first
-            ? event.visibleIndecies.first - index
+            ? event.visibleIndecies.first - (headingEnd ?? index)
             : index - event.visibleIndecies.last;
         if (distance > 3) {
           index = null;
@@ -1823,12 +1829,15 @@ class TextBookBloc extends Bloc<TextBookEvent, TextBookState> {
           ? const <int>{}
           : currentState.selectedIndices;
 
-      final visibleLinks = computeVisibleLinks(
-        links: currentState.links,
-        visibleIndices: event.visibleIndecies,
-        selectedIndices: newIndices,
-        linksByLine: currentState.linksByLine,
-      );
+      // כשבחירת הכותרת נשמרת, הקישורים שלה אינם תלויים בשורות הגלויות.
+      final visibleLinks = index != null && headingEnd != null
+          ? currentState.visibleLinks
+          : computeVisibleLinks(
+              links: currentState.links,
+              visibleIndices: event.visibleIndecies,
+              selectedIndices: newIndices,
+              linksByLine: currentState.linksByLine,
+            );
 
       emit(
         currentState.copyWith(
@@ -4116,8 +4125,12 @@ class TextBookBloc extends Bloc<TextBookEvent, TextBookState> {
     emit(current.copyWith(divineNames: event.spans));
   }
 
-  Future<void> _enrichHeCategoriesInBackground(TextBook book) async {
-    final enriched = await enrichHeCategories(book);
+  /// [started] — העשרה שכבר רצה בטעינה (לזיהוי המזהה), כדי לא לשאול שוב.
+  Future<void> _enrichHeCategoriesInBackground(
+    TextBook book, [
+    Future<EnrichedBookData>? started,
+  ]) async {
+    final enriched = await (started ?? enrichHeCategories(book));
     if (isClosed) return;
 
     final heCategoriesChanged =

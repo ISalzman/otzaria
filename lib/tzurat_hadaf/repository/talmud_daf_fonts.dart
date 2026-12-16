@@ -117,6 +117,11 @@ class TalmudDafFontLoader {
   static var _loaded = Expando<Map<DafSquareFace, Future<TalmudDafFontSet>>>();
   static var _families = Expando<Map<String, Future<Uint8List?>>>();
   static var _editionFamilies = <String, Future<DafFontMetrics?>>{};
+  static var _familyFaces = <String, List<Uint8List>>{};
+
+  /// קובצי הגופן שנרשמו בשם [family], לשרטוט אותם גליפים בפלט וקטורי.
+  static List<Uint8List>? registeredFaces(String family) =>
+      _familyFaces[family];
 
   /// טוען סט לכל גופן מרובע. תפקיד עם גופן חלופי אינו נשמר במטמון הסטים.
   static Future<TalmudDafFontSet> load({
@@ -178,8 +183,12 @@ class TalmudDafFontLoader {
         loader.addFont(Future.value(data));
       }
       await loader.load();
-      final first = bytes.first;
-      return first.buffer.asUint8List(first.offsetInBytes, first.lengthInBytes);
+      final faces = [
+        for (final data in bytes)
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      ];
+      _familyFaces[family] = faces;
+      return faces.first;
     }, (data) => data != null);
   }
 
@@ -304,6 +313,24 @@ class TalmudDafFontLoader {
     );
   }
 
+  static var _reportedMissing = <String>{};
+
+  /// גופן שעמוד מבקש ואינו בסט מצויר בגופן חלופי, והשורות עלולות לא לשמור על רוחבן.
+  /// נרשם ביומן פעם אחת לכל מהדורה ושם גופן; מחזיר אם נרשם עכשיו.
+  static bool reportMissingFaces(String edition, Set<String> missing) {
+    final fresh = [
+      for (final name in missing)
+        if (_reportedMissing.add('$edition|$name')) name,
+    ];
+    if (fresh.isEmpty) return false;
+    ErrorLogFile.appendInBackground(
+      title: '[TalmudDaf] page fonts missing',
+      error: StateError('Missing faces: ${fresh.join(', ')}'),
+      details: {'Edition': edition},
+    );
+    return true;
+  }
+
   static final _sha256 = RegExp(r'^[0-9a-f]{64}$');
 
   /// המשפחה נגזרת מה-SHA של הקבצים, כך ששתי מהדורות עם אותו שם וקבצים
@@ -337,6 +364,7 @@ class TalmudDafFontLoader {
           loader.addFont(Future.value(ByteData.sublistView(data)));
         }
         await loader.load();
+        _familyFaces[family] = files;
         return metrics;
       } catch (error) {
         debugPrint('[TalmudDaf] edition font ${font.name} not loaded: $error');
@@ -398,5 +426,7 @@ class TalmudDafFontLoader {
     _loaded = Expando();
     _families = Expando();
     _editionFamilies = {};
+    _familyFaces = {};
+    _reportedMissing = {};
   }
 }

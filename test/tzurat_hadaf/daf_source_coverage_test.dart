@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otzaria/book_protection/models/book_protection.dart';
+import 'package:otzaria/text_display/models/text_display_profile.dart';
 import 'package:otzaria/tzurat_hadaf/repository/daf_source_coverage.dart';
+import 'package:otzaria/tzurat_hadaf/utils/daf_page_text_profile.dart';
 import 'package:tzurat_hadaf/tzurat_hadaf.dart';
 
 DafPage page(String stem, List<String> runs) => DafPage(
@@ -130,8 +132,32 @@ void main() {
       resolve: (_) async => const BookProtection(level: 2),
     );
     await policy.include(p);
-    expect(policy.requireCopy, throwsStateError);
-    expect(policy.requirePrint, throwsStateError);
+    expect(
+      policy.requireCopy,
+      throwsA(
+        isA<DafCopyLimitError>().having(
+          (e) => e.maxLines,
+          'maxLines',
+          BookProtection.copySegmentLimit,
+        ),
+      ),
+    );
+    expect(
+      policy.requirePrint,
+      throwsA(
+        isA<DafPrintLimitError>().having(
+          (e) => e.maxLines,
+          'max',
+          BookProtection.printSegmentLimit,
+        ),
+      ),
+    );
+    expect(
+      () => policy.requirePrint(
+        baseProtection: const BookProtection(level: 2),
+      ),
+      throwsA(isA<DafPrintLimitError>().having((e) => e.maxLines, 'max', null)),
+    );
   });
   test(
     'base copy counts combined source lines and synthetic elements',
@@ -181,7 +207,11 @@ void main() {
     selection.register(0, p);
     selection.begin(0, 0, 0);
     selection.extend(0, 0, 7);
-    final text = await coveredDafSelectionText(
+    final (
+      :text,
+      protection: _,
+      exclusiveBookLines: _,
+    ) = await coveredDafSelection(
       selection,
       (_) async => p,
       c,
@@ -192,6 +222,143 @@ void main() {
     );
     expect(text, 'allowed');
     expect(calls, [1]);
+    selection.dispose();
+  });
+  test('copy from a displayed profile verifies the stored runs', () async {
+    final stored = page('a', ['אָמַר ', 'רָבָא ', 'אֱלֹהִים']);
+    final c = cover(
+      [stored],
+      [
+        [source(1, 0, 0), source(2, 0, 40), source(3, 0, 0)],
+      ],
+    );
+    final shown = applyDafTextProfile(
+      stored,
+      const TextDisplayProfile(nikud: MarkVisibility.hide),
+    );
+    final calls = <int>[];
+    final selection = DafSelectionController(
+      length: 1,
+      loader: (_) async => shown,
+    );
+    selection.register(0, shown);
+    // "אלהים" במוצג: בהיסטים שלו בשמור נמצאת הריצה השנייה, והאישור חייב להיות לשלישית.
+    selection.begin(0, 0, 8);
+    selection.extend(0, 0, 13);
+    final (
+      :text,
+      protection: _,
+      exclusiveBookLines: _,
+    ) = await coveredDafSelection(
+      selection,
+      (_) async => stored,
+      c,
+      resolve: (s) async {
+        calls.add(s.bookId);
+        return BookProtection.none;
+      },
+    );
+    expect(text, 'אלהים');
+    expect(calls, [3]);
+  });
+  test('base book limits count only its own lines', () async {
+    final p = page('a', ['base ', 'other']);
+    final c = cover(
+      [p],
+      [
+        [source(1, 0, 4), source(2, 0, 39)],
+      ],
+    );
+    final policy = DafOutputPolicy(
+      c,
+      resolve: (_) async => BookProtection.none,
+    );
+    await policy.include(p);
+    const base = BookProtection(level: 2);
+    // 5 שורות בסיס ו-40 של ספר חופשי: יחד מעל 40, אך הבסיס לבדו בתוך המגבלה.
+    final baseLines = policy.linesOf(1);
+    expect(baseLines, 5);
+    policy
+      ..requireCopy(baseProtection: base, selectedBookSegments: baseLines)
+      ..requirePrint(baseProtection: base, selectedBookSegments: baseLines);
+    expect(
+      () => policy.requireCopy(baseProtection: base),
+      throwsA(isA<DafCopyLimitError>()),
+    );
+    expect(
+      () => policy.requirePrint(
+        baseProtection: base,
+        selectedBookSegments: policy.baseCopySegments,
+      ),
+      throwsA(isA<DafPrintLimitError>()),
+    );
+  });
+  test('covered selection carries the combined protection', () async {
+    final p = page('a', ['base ', 'other']);
+    final c = cover(
+      [p],
+      [
+        [source(1, 0, 4), source(2, 0, 3)],
+      ],
+    );
+    final selection = DafSelectionController(length: 1, loader: (_) async => p)
+      ..register(0, p)
+      ..begin(0, 0, 0)
+      ..extend(0, 0, p.elements[0].text.length);
+    addTearDown(selection.dispose);
+    final covered = await coveredDafSelection(
+      selection,
+      (_) async => p,
+      c,
+      resolve: (s) async => s.bookId == 2
+          ? const BookProtection(level: 1, bannerText: 'מו"ל')
+          : BookProtection.none,
+      baseProtection: const BookProtection(level: 2),
+      forPrint: true,
+    );
+    expect(covered.text, 'base other');
+    expect(covered.protection.effectiveLevel, 2);
+    expect(covered.protection.bannerText, 'מו"ל');
+  });
+  test('a whole-page selection copies every stream', () async {
+    final p = DafPage(
+      tract: 'test',
+      page: 'a',
+      width: 100,
+      height: 150,
+      boldEm: 1,
+      leadEm: 1,
+      elements: [
+        DafElement(classes: ['line', 'g'], runs: [DafRun('gemara', const [])]),
+        DafElement(classes: ['line', 'r'], runs: [DafRun('rashi', const [])]),
+      ],
+    );
+    final c = DafSourceCoverage({
+      DafSourceCoverage.pageKey('test', 'a'): [
+        for (final (e, text) in [(0, 'gemara'), (1, 'rashi')])
+          DafCoveredRun(
+            e,
+            0,
+            DafSourceCoverage.textHash(text),
+            reviewedUnrestricted: true,
+          ),
+      ],
+    });
+    final selection = DafSelectionController(length: 1, loader: (_) async => p)
+      ..register(0, p)
+      ..selectPage(0);
+    final (
+      :text,
+      protection: _,
+      exclusiveBookLines: _,
+    ) = await coveredDafSelection(
+      selection,
+      (_) async => p,
+      c,
+      resolve: (_) async => BookProtection.none,
+    );
+    expect(text, contains('gemara'));
+    expect(text, contains('rashi'));
     selection.dispose();
   });
   test('selection mutation cannot change authorized copied snapshot', () async {
@@ -207,7 +374,11 @@ void main() {
     selection.begin(0, 0, 0);
     selection.extend(0, 0, 7);
     var loads = 0;
-    final text = await coveredDafSelectionText(
+    final (
+      :text,
+      protection: _,
+      exclusiveBookLines: _,
+    ) = await coveredDafSelection(
       selection,
       (_) async {
         loads++;
@@ -239,7 +410,11 @@ void main() {
       selection.register(14, pages.last);
       selection.begin(0, 0, 0);
       selection.extend(14, 0, pages.last.elements[0].text.length);
-      final text = await coveredDafSelectionText(
+      final (
+        :text,
+        protection: _,
+        exclusiveBookLines: _,
+      ) = await coveredDafSelection(
         selection,
         (i) async {
           calls[i] = (calls[i] ?? 0) + 1;

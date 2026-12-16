@@ -30,6 +30,11 @@ class ParagraphCommentatorsCache {
 
   Stream<Object?> get changes => _changes.stream;
 
+  /// מרענן את התפריט אם הבחירה שהוחלה שונה מהבקשה.
+  void notifyCommentatorSelectionAdjusted() {
+    if (!_changes.isClosed && _changes.hasListener) _changes.add(null);
+  }
+
   List<String>? value(
     TextBook book,
     int paragraphIndex, {
@@ -61,8 +66,9 @@ class ParagraphCommentatorsCache {
   /// קישורים מהבקשה הקיימת, לפני שמיון הדורות הושלם.
   Future<List<Link>?>? pendingReferenceLinks(
     TextBook book,
-    int paragraphIndex,
-  ) => _pending[_key(book, paragraphIndex, null)]?.future;
+    int paragraphIndex, {
+    int? endIndex,
+  }) => _pending[_key(book, paragraphIndex, endIndex)]?.future;
 
   bool isLoading(TextBook book, int paragraphIndex, {int? endIndex}) =>
       _pending.containsKey(_key(book, paragraphIndex, endIndex));

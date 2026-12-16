@@ -142,7 +142,7 @@ bool shouldHandlePageShapeNavigationKeyEvent(
   return event is KeyDownEvent || event is KeyRepeatEvent;
 }
 
-@visibleForTesting
+/// [payload] של `reader.selection_changed` בצורת הדף ובצורת הדף הקבועה.
 Map<String, dynamic> buildPageShapePluginSelectionPayload({
   required String selectedText,
   required String bookTitle,
@@ -1498,8 +1498,7 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
         newTab is TextBookTab &&
         (!sameSourceIdentity(oldTab.book, newTab.book) ||
             oldTab.book.versionTitle != newTab.book.versionTitle)) {
-      // ה-State עלול להישמר במעבר ספר — מטמון ה"מפרשים הנוספים" ממופה לפי
-      // שורה בלבד, ולכן חייב להתאפס כדי לא להחזיר מפרשים של הספר הקודם.
+      // רשימת המפרשים הנוספים מחריגה את הספר הנוכחי, גם אם יעד המקור זהה.
       _siblingController?.clear();
       _paragraphCommentatorsCache.dispose();
       _paragraphCommentatorsCache = ParagraphCommentatorsCache();
@@ -2221,7 +2220,6 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
         : null;
     if (widget.isMainText) {
       _prefetchParagraphCommentators(state, index, endIndex: section?.end);
-      if (section != null) _prefetchParagraphCommentators(state, index);
     }
     List<AppContextMenuEntry> commentatorItems = [];
     if (!widget.isMainText && widget.bookTitle != null) {
@@ -2229,27 +2227,30 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
     }
 
     final sourceController = widget.isMainText ? _siblingController : null;
-    final sourceLink = sourceController?.sourceLinkForLine(
-      state.linksByLine,
-      index + 1,
+    Link? displayedSourceLink;
+    final sourceEntries = sourceController?.buildSourceEntries(
+      linksByLine: state.linksByLine,
+      lineIndex: index + 1,
+      lastLineIndex: section == null ? null : section.end + 1,
       queriedLinks: _paragraphCommentatorsCache.referenceLinks(
         state.book,
         index,
+        endIndex: section?.end,
       ),
-    );
-    Link? displayedSourceLink;
-    final sourceEntry = sourceController?.buildSourceEntry(
-      sourceLink: sourceLink,
-      pendingLinks: sourceLink == null
-          ? _paragraphCommentatorsCache.pendingReferenceLinks(
-              state.book,
-              index,
-            )
-          : null,
+      pendingLinks: _paragraphCommentatorsCache.pendingReferenceLinks(
+        state.book,
+        index,
+        endIndex: section?.end,
+      ),
       displayProfile: state.commentaryDisplayProfile,
       maxFontSize: widget.fontSize,
       onNavigate: (link) =>
           openLinkTarget(link, (tab) => widget.openBookCallback(tab)),
+      onOpenAll: (link, commentators) => openLinkTarget(
+        link,
+        (tab) => widget.openBookCallback(tab),
+        commentators: [state.book.title, ...commentators],
+      ),
       onSourceResolved: (link) => displayedSourceLink = link,
     );
 
@@ -2303,6 +2304,16 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
       if (section != null) _selectParagraphForContextMenu(index);
       widget.onOpenSidebarTab!(kLinksTabIndex);
     }
+
+    final bloc = context.read<TextBookBloc>();
+    final commentatorsSelection = CommentatorsMenuSelection(
+      () => switch (bloc.state) {
+        TextBookLoaded(:final activeCommentators) => activeCommentators,
+        _ => const <String>[],
+      },
+      onSelectionAdjusted:
+          _paragraphCommentatorsCache.notifyCommentatorSelectionAdjusted,
+    );
 
     List<AppContextMenuEntry> buildLinksItems() =>
         buildParagraphLinksMenuChildren(
@@ -2392,8 +2403,11 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
               ? kParagraphCommentatorsMenuLabel
               : kSectionCommentatorsMenuLabel,
           commentatorsEnabled: state.availableCommentators.isNotEmpty,
-          commentatorChildrenBuilder: () =>
-              _buildCommentatorsMenuItems(state, index),
+          commentatorChildrenBuilder: () => _buildCommentatorsMenuItems(
+            state,
+            index,
+            commentatorsSelection,
+          ),
           commentatorsRefreshStream: _paragraphCommentatorsCache.changes,
           linksEntry: AppContextMenuEntry(
             label: kReaderLinksMenuLabel,
@@ -2413,23 +2427,7 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
               canOpenLinksPane: canOpenLinksPane,
             ),
           ),
-          sourceEntries: [
-            ?sourceEntry,
-            ?sourceController?.buildEntry(
-              lineIndex: index,
-              sourceLink: sourceLink,
-              removeNikud: state.commentaryRemoveNikud,
-              removePunctuation: state.commentaryRemovePunctuation,
-              maxFontSize: widget.fontSize,
-              onNavigate: (link) =>
-                  openLinkTarget(link, (tab) => widget.openBookCallback(tab)),
-              onOpenAll: (link, commentators) => openLinkTarget(
-                link,
-                (tab) => widget.openBookCallback(tab),
-                commentators: [state.book.title, ...commentators],
-              ),
-            ),
-          ],
+          sourceEntries: sourceEntries ?? const [],
           dictionaryEntries: buildReaderDictionaryEntries(
             context: context,
             selectedText: sourceText,
@@ -2696,6 +2694,7 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
   List<AppContextMenuEntry> _buildCommentatorsMenuItems(
     TextBookLoaded state,
     int index,
+    CommentatorsMenuSelection selection,
   ) {
     final section = headingSectionRange(
       tableOfContents: state.tableOfContents,
@@ -2725,11 +2724,7 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
 
     return buildCommentatorsContextMenuChildren(
       sortOrder: context.read<SettingsBloc>().state.bookSortOrder,
-      selectOnlyLabel: context.settingsText('הצג רק מפרש אחד (נשמר לספר)'),
-      getActiveCommentators: () => switch (bloc.state) {
-        TextBookLoaded(:final activeCommentators) => activeCommentators,
-        _ => const <String>[],
-      },
+      getActiveCommentators: () => selection.current,
       availableCommentators: paragraphCommentators(
         availableCommentators: state.availableCommentators,
         content: widget.content,
@@ -2778,6 +2773,7 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
           : null,
       onCommentatorsChanged: (commentators, {required isAdding}) {
         if (!canApplySelection()) return;
+        selection.record(commentators);
         _selectParagraphForContextMenu(index);
         bloc.add(UpdateCommentators(commentators));
         if (isAdding) widget.onOpenCommentatorsPane?.call();
@@ -3662,6 +3658,15 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
               if (widget.highlightedIndices?.contains(line) ?? false) line,
           };
     final isSelected = selectedLines.isNotEmpty;
+    final joins = isSelected
+        ? selectionBarJoins(
+            widget.isMainText
+                ? state.selectedIndices.contains
+                : (line) => widget.highlightedIndices?.contains(line) ?? false,
+            firstLine: itemLines.first,
+            lastLine: itemLines.last,
+          )
+        : (top: false, bottom: false);
     // נתפס בזמן BUILD (כמו selectedText ב-ValueListenableBuilder של Combined),
     // כך שגם אם onSelectionChanged(null) ירוץ לפני menuBuilder, ה-closure
     // כבר סגור על הערך הנכון מהבנייה האחרונה.
@@ -3922,6 +3927,8 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
                     color: markerColor,
                     selectedLines: selectedLines,
                     gutter: _markerGutter,
+                    joinTop: joins.top,
+                    joinBottom: joins.bottom,
                     child: gutterChild,
                   )
                 : CustomPaint(
@@ -3929,6 +3936,8 @@ class _SimpleTextViewerState extends State<SimpleTextViewer> {
                         ? SelectionGutterPainter(
                             markerColor,
                             gutter: _markerGutter,
+                            joinTop: joins.top,
+                            joinBottom: joins.bottom,
                           )
                         : null,
                     child: gutterChild,

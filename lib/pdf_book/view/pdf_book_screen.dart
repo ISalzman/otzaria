@@ -55,7 +55,6 @@ import 'package:otzaria/data/repository/text_book_repository.dart';
 import 'package:otzaria/book_common/view/book_source_dialog.dart';
 import 'package:otzaria/book_common/utils/default_commentators.dart';
 import 'package:otzaria/utils/ui/commentary_pane_policy.dart';
-import 'package:otzaria/text_book/models/commentary_scroll_request.dart';
 import 'package:otzaria/models/links.dart' as otz_links;
 import 'package:otzaria/models/link_types.dart';
 import 'package:otzaria/services/commentary_service.dart';
@@ -330,9 +329,18 @@ class _PdfBookScreenState extends State<PdfBookScreen>
   bool _isHandMode =
       Settings.getValue<bool>(SettingsRepository.keyPdfHandMode) ?? false;
 
+  final ValueNotifier<int?> _handDragPointer = ValueNotifier(null);
+
   void _toggleHandMode() {
+    _handDragPointer.value = null;
     setState(() => _isHandMode = !_isHandMode);
     Settings.setValue<bool>(SettingsRepository.keyPdfHandMode, _isHandMode);
+  }
+
+  void _releaseHandCursor(PointerEvent event) {
+    if (mounted && _handDragPointer.value == event.pointer) {
+      _handDragPointer.value = null;
+    }
   }
 
   // FIFO queue of page-turns that came in while another was already running.
@@ -423,8 +431,6 @@ class _PdfBookScreenState extends State<PdfBookScreen>
   // Local UI state that syncs with Bloc
   int _rightPaneInitialTabIndex = 0;
   int _currentRightPaneTabIndex = 0;
-  int _commentarySelectionRequestId = 0;
-  CommentaryScrollRequest? _expandCommentatorRequest;
 
   final ValueNotifier<int> _openFilterRequest = ValueNotifier<int>(0);
 
@@ -1102,13 +1108,7 @@ class _PdfBookScreenState extends State<PdfBookScreen>
     );
   }
 
-  void _setActiveCommentators(List<String> updated, {String? expand}) {
-    _expandCommentatorRequest = expand == null
-        ? null
-        : CommentaryScrollRequest(
-            title: expand,
-            requestId: ++_commentarySelectionRequestId,
-          );
+  void _setActiveCommentators(List<String> updated) {
     applyPdfCommentatorSelection(
       activeCommentators: widget.tab.activeCommentators,
       updated: updated.toSet(),
@@ -1153,22 +1153,22 @@ class _PdfBookScreenState extends State<PdfBookScreen>
       isCommentatorsTabActive: isCommentatorsTabActive,
     );
 
-    final commentatorChildren = buildCommentatorsContextMenuChildren(
-      sortOrder: context.read<SettingsBloc>().state.bookSortOrder,
-      selectOnlyLabel: context.settingsText('הצג רק מפרש אחד (נשמר לספר)'),
-      getActiveCommentators: () => widget.tab.activeCommentators,
-      availableCommentators: relevantCommentators,
-      commentatorGroups: _commentatorGroups,
-      // Every change opens the pane, as the PDF has no inline commentaries.
-      onCommentatorsChanged: (updated, {required isAdding}) =>
-          _setActiveCommentators(updated),
-      onSelectOnlyCommentator: (title) =>
-          _setActiveCommentators([title], expand: title),
-      onOpenPane: shouldShowOpenPaneEntry ? _openCommentaryPane : null,
-      onSelectMultiple: shouldShowSelectEntry ? _openCommentatorsFilter : null,
-      showAllLabel: 'הצג את כל המפרשים',
-      keepPaneEntriesWithoutCommentators: true,
-    );
+    List<AppContextMenuEntry> buildCommentatorChildren() =>
+        buildCommentatorsContextMenuChildren(
+          sortOrder: context.read<SettingsBloc>().state.bookSortOrder,
+          getActiveCommentators: () => widget.tab.activeCommentators,
+          availableCommentators: relevantCommentators,
+          commentatorGroups: _commentatorGroups,
+          // Every change opens the pane, as the PDF has no inline commentaries.
+          onCommentatorsChanged: (updated, {required isAdding}) =>
+              _setActiveCommentators(updated),
+          onOpenPane: shouldShowOpenPaneEntry ? _openCommentaryPane : null,
+          onSelectMultiple: shouldShowSelectEntry
+              ? _openCommentatorsFilter
+              : null,
+          showAllLabel: 'הצג את כל המפרשים',
+          keepPaneEntriesWithoutCommentators: true,
+        );
 
     final showOpenLinksPaneEntry = shouldShowOpenLinksPaneEntry(
       hasLinks: relevantLinks.isNotEmpty,
@@ -1191,7 +1191,7 @@ class _PdfBookScreenState extends State<PdfBookScreen>
     final noteAnchor = _pdfNoteAnchorAtGlobalPosition(tapPosition);
 
     return buildPdfContextMenuEntries(
-      commentatorChildren: commentatorChildren,
+      commentatorChildrenBuilder: buildCommentatorChildren,
       hasRelevantCommentators: relevantCommentators.isNotEmpty,
       canSelectCommentators: _hasCompanionTextBook && shouldShowSelectEntry,
       linksEntry: buildPdfLinksContextMenuEntry(
@@ -2055,16 +2055,36 @@ class _PdfBookScreenState extends State<PdfBookScreen>
           child: _pdfViewerSuspended
               ? const SizedBox.expand()
               : Listener(
-                  onPointerDown: (_) => _pdfTextSelectionActions.cancel(),
+                  onPointerDown: (event) {
+                    _pdfTextSelectionActions.cancel();
+                    if (_isHandMode &&
+                        event.kind == PointerDeviceKind.mouse &&
+                        event.buttons & kPrimaryButton != 0) {
+                      _handDragPointer.value = event.pointer;
+                    }
+                  },
+                  onPointerMove: (event) {
+                    if (event.buttons & kPrimaryButton == 0) {
+                      _releaseHandCursor(event);
+                    }
+                  },
+                  onPointerUp: _releaseHandCursor,
+                  onPointerCancel: _releaseHandCursor,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () {
                       _pdfViewFocusNode.requestFocus();
                     },
-                    child: MouseRegion(
-                      cursor: _isHandMode
-                          ? AppCursors.grabOf(context)
-                          : MouseCursor.defer,
+                    child: ValueListenableBuilder<int?>(
+                      valueListenable: _handDragPointer,
+                      builder: (context, pointer, viewer) => MouseRegion(
+                        cursor: !_isHandMode
+                            ? MouseCursor.defer
+                            : pointer != null
+                            ? AppCursors.grabbingOf(context)
+                            : AppCursors.grabOf(context),
+                        child: viewer,
+                      ),
                       child: ValueListenableBuilder<double>(
                         valueListenable: _verticalCacheExtent,
                         builder: (context, _, _) => PdfViewer(
@@ -4204,6 +4224,7 @@ class _PdfBookScreenState extends State<PdfBookScreen>
     _openFilterRequest.dispose();
     _pageNumberNotifier.dispose();
     _verticalCacheExtent.dispose();
+    _handDragPointer.dispose();
     _searchFieldFocusNode.dispose();
     _navigationFieldFocusNode.dispose();
     _focusRepository.unregisterTabContentFocusRequester(widget.tab);
@@ -5202,7 +5223,6 @@ class _PdfBookScreenState extends State<PdfBookScreen>
       onReanchorNote: _beginPersonalNoteReanchor,
       visiblePdfPages: _visiblePersonalNotePages(),
       openFilterRequest: _openFilterRequest,
-      expandCommentatorRequest: _expandCommentatorRequest,
       tab: widget.tab,
       linksCount: widget.tab.links.length,
       linksLoading: _linksLoading,

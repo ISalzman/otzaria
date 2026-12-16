@@ -1504,12 +1504,17 @@ class _CombinedViewState extends State<CombinedView> {
     final currentSelectedIndex = state.selectedIndex;
 
     if (currentSelectedIndex != null) {
-      // אם האינדקס הנבחר כבר לא נראה (האינדקסים הנראים שונו עקב גלילה).
+      // אם הבחירה כבר לא נראית (האינדקסים הנראים שונו עקב גלילה).
       // visibleIndices מתעדכן באיחור (debounce), ולכן קטע שהניווט הרגע נחת
-      // עליו נבדק גם מול המיקום הנמדד עצמו.
+      // עליו נבדק גם מול המיקום הנמדד עצמו. קטע שנבחר בלחיצה על כותרת
+      // נשאר בחור כל עוד שורה כלשהי שלו נראית, לא רק שורת הכותרת.
       final position = widget.tab.lines.position.value;
-      if (!state.visibleIndices.contains(currentSelectedIndex) &&
-          !(position?.visibleLines.contains(currentSelectedIndex) ?? false)) {
+      final lastSelected =
+          state.selectedHeadingSectionEnd ?? currentSelectedIndex;
+      bool isVisible(int line) =>
+          line >= currentSelectedIndex && line <= lastSelected;
+      if (!state.visibleIndices.any(isVisible) &&
+          !(position?.visibleLines.any(isVisible) ?? false)) {
         _addTextBookEventIfOpen(const UpdateSelectedIndex(null));
       }
     }
@@ -1572,30 +1577,29 @@ class _CombinedViewState extends State<CombinedView> {
       paragraphIndex,
       endIndex: section?.end,
     );
-    if (section != null) {
-      _prefetchParagraphCommentators(state, paragraphIndex);
-    }
-
-    final sourceLink = _siblingController.sourceLinkForLine(
-      state.linksByLine,
-      paragraphIndex + 1,
+    Link? displayedSourceLink;
+    final sourceEntries = _siblingController.buildSourceEntries(
+      linksByLine: state.linksByLine,
+      lineIndex: paragraphIndex + 1,
+      lastLineIndex: section == null ? null : section.end + 1,
       queriedLinks: _paragraphCommentatorsCache.referenceLinks(
         state.book,
         paragraphIndex,
+        endIndex: section?.end,
       ),
-    );
-    Link? displayedSourceLink;
-    final sourceEntry = _siblingController.buildSourceEntry(
-      sourceLink: sourceLink,
-      pendingLinks: sourceLink == null
-          ? _paragraphCommentatorsCache.pendingReferenceLinks(
-              state.book,
-              paragraphIndex,
-            )
-          : null,
+      pendingLinks: _paragraphCommentatorsCache.pendingReferenceLinks(
+        state.book,
+        paragraphIndex,
+        endIndex: section?.end,
+      ),
       displayProfile: state.commentaryDisplayProfile,
       maxFontSize: widget.textSize,
       onNavigate: (link) => openLinkTarget(link, _openTab),
+      onOpenAll: (link, commentators) => openLinkTarget(
+        link,
+        _openTab,
+        commentators: [state.book.title, ...commentators],
+      ),
       onSourceResolved: (link) => displayedSourceLink = link,
     );
 
@@ -1613,6 +1617,14 @@ class _CombinedViewState extends State<CombinedView> {
     );
 
     final bloc = _textBookBloc;
+    final selection = CommentatorsMenuSelection(
+      () => switch (bloc.state) {
+        TextBookLoaded(:final activeCommentators) => activeCommentators,
+        _ => const <String>[],
+      },
+      onSelectionAdjusted:
+          _paragraphCommentatorsCache.notifyCommentatorSelectionAdjusted,
+    );
     List<AppContextMenuEntry> buildCommentatorChildren() {
       final isLoading = _paragraphCommentatorsCache.isLoading(
         state.book,
@@ -1621,11 +1633,7 @@ class _CombinedViewState extends State<CombinedView> {
       );
       return buildCommentatorsContextMenuChildren(
         sortOrder: context.read<SettingsBloc>().state.bookSortOrder,
-        selectOnlyLabel: context.settingsText('הצג רק מפרש אחד (נשמר לספר)'),
-        getActiveCommentators: () => switch (bloc.state) {
-          TextBookLoaded(:final activeCommentators) => activeCommentators,
-          _ => const <String>[],
-        },
+        getActiveCommentators: () => selection.current,
         availableCommentators: paragraphCommentators(
           availableCommentators: state.availableCommentators,
           content: state.content,
@@ -1674,6 +1682,7 @@ class _CombinedViewState extends State<CombinedView> {
             : null,
         onCommentatorsChanged: (commentators, {required isAdding}) {
           if (!mounted || bloc.isClosed) return;
+          selection.record(commentators);
           _cancelCommentaryReveal();
           _selectParagraphForContextMenu(paragraphIndex);
           bloc.add(UpdateCommentators(commentators));
@@ -1872,22 +1881,7 @@ class _CombinedViewState extends State<CombinedView> {
           canOpenLinksPane: canOpenLinksPane,
         ),
       ),
-      sourceEntries: [
-        ?sourceEntry,
-        ?_siblingController.buildEntry(
-          lineIndex: paragraphIndex,
-          sourceLink: sourceLink,
-          removeNikud: state.commentaryRemoveNikud,
-          removePunctuation: state.commentaryRemovePunctuation,
-          maxFontSize: widget.textSize,
-          onNavigate: (link) => openLinkTarget(link, _openTab),
-          onOpenAll: (link, commentators) => openLinkTarget(
-            link,
-            _openTab,
-            commentators: [state.book.title, ...commentators],
-          ),
-        ),
-      ],
+      sourceEntries: sourceEntries,
       dictionaryEntries: buildReaderDictionaryEntries(
         context: context,
         selectedText: sourceText,
@@ -2749,6 +2743,7 @@ class _CombinedViewState extends State<CombinedView> {
 
   Widget _buildPreviewList(TextBookLoaded state) {
     final layout = readingLayoutOf(state);
+    final selectedLinesByItem = _selectedLinesByItem(state, layout);
     final itemCount = layout.itemCount;
     // כמו ב-buildOuterList: פתיחה במיקום הטאב (תצוגה מקדימה של תוצאת
     // חיפוש נפתחת בקטע שנמצא, לא בראש הספר).
@@ -2792,13 +2787,20 @@ class _CombinedViewState extends State<CombinedView> {
                     itemCount: itemCount,
                     itemBuilder: (context, index) => wrapReaderItem(
                       item: index,
-                      layout: readingSegmentsOf(state).layout,
+                      layout: layout,
                       boxes: widget.tab.lines.itemBoxes,
                       child: RepaintBoundary(
                         child: buildExpansiomTile(
                           index,
                           state,
                           const <int, List<PersonalNote>>{},
+                          selectedLines: selectedLinesByItem[index] ?? const [],
+                          joins: _readerSelectionJoins(
+                            state,
+                            layout,
+                            index,
+                            selectedLinesByItem,
+                          ),
                         ),
                       ),
                     ),
@@ -2889,9 +2891,54 @@ class _CombinedViewState extends State<CombinedView> {
     return layout.itemForLine(line);
   }
 
-  // פריטים המחוברים לרשימה נשמרים לשימוש חוזר כשהבחירה בתוכם לא השתנתה.
-  final Map<int, ({List<int> selected, Widget item})> _readerItems = {};
+  // פריטים נשמרים לשימוש חוזר כשהבחירה בתוכם והחיבור לשכניהם לא השתנו.
+  final Map<
+    int,
+    ({List<int> selected, ({bool top, bool bottom}) joins, Widget item})
+  >
+  _readerItems = {};
   ({TextBookLoaded state, Object notes, double viewport})? _readerItemsInputs;
+
+  Map<int, List<int>> _selectedLinesByItem(
+    TextBookLoaded state,
+    ReadingLayout layout,
+  ) {
+    final result = <int, List<int>>{};
+    for (final line in state.selectedIndices) {
+      if (line < 0 || line >= layout.lineCount) continue;
+      (result[layout.itemForLine(line)] ??= []).add(line);
+    }
+    return result;
+  }
+
+  ({bool top, bool bottom}) _readerSelectionJoins(
+    TextBookLoaded state,
+    ReadingLayout layout,
+    int item,
+    Map<int, List<int>> selectedLinesByItem,
+  ) {
+    if (!selectedLinesByItem.containsKey(item)) {
+      return (top: false, bottom: false);
+    }
+    final firstLine = layout.firstLineOf(item);
+    final lastLine = layout.lastLineOf(item);
+    final joins = selectionBarJoins(
+      state.selectedIndices.contains,
+      firstLine: firstLine,
+      lastLine: lastLine,
+    );
+    if (!widget.showCommentaryAsExpansionTiles) return joins;
+
+    // הכרטיס מוצג אחרי השורה הראשונה שנבחרה בפריט. אם היא גם האחרונה,
+    // הכרטיס מפריד בין שני פסי הסימון.
+    bool endsWithCard(int item, int line) =>
+        selectedLinesByItem[item]?.first == line &&
+        _hasCommentaries(state, line);
+    return (
+      top: joins.top && !endsWithCard(item - 1, firstLine - 1),
+      bottom: joins.bottom && !endsWithCard(item, lastLine),
+    );
+  }
 
   Widget buildOuterList(
     TextBookLoaded state,
@@ -2920,11 +2967,7 @@ class _CombinedViewState extends State<CombinedView> {
       notes: noteMap,
       viewport: _viewportHeight,
     );
-    final selectedLinesByItem = <int, List<int>>{};
-    for (final line in state.selectedIndices) {
-      if (line < 0 || line >= layout.lineCount) continue;
-      (selectedLinesByItem[layout.itemForLine(line)] ??= []).add(line);
-    }
+    final selectedLinesByItem = _selectedLinesByItem(state, layout);
     _commentaryCards.removeWhere(
       (line, _) => !state.selectedIndices.contains(line),
     );
@@ -2978,14 +3021,28 @@ class _CombinedViewState extends State<CombinedView> {
             itemCount: itemCount,
             itemBuilder: (context, index) {
               final selected = selectedLinesByItem[index] ?? const <int>[];
+              final joins = _readerSelectionJoins(
+                state,
+                layout,
+                index,
+                selectedLinesByItem,
+              );
               final cached = _readerItems[index];
-              if (cached != null && listEquals(cached.selected, selected)) {
+              if (cached != null &&
+                  listEquals(cached.selected, selected) &&
+                  cached.joins == joins) {
                 return cached.item;
               }
               // מבודד את שכבת הצביעה של כל פריט - rebuild של פריט בודד (בחירה/
               // הדגשה) או emit של warming לא יצבע מחדש את כל ה-viewport.
               final tile = RepaintBoundary(
-                child: buildExpansiomTile(index, state, noteMap),
+                child: buildExpansiomTile(
+                  index,
+                  state,
+                  noteMap,
+                  selectedLines: selected,
+                  joins: joins,
+                ),
               );
               final bannerText = state.protection.bannerText;
               final item = ItemSelectionContainer(
@@ -3014,7 +3071,11 @@ class _CombinedViewState extends State<CombinedView> {
                 },
                 child: item,
               );
-              _readerItems[index] = (selected: selected, item: wrapped);
+              _readerItems[index] = (
+                selected: selected,
+                joins: joins,
+                item: wrapped,
+              );
               return wrapped;
             },
           ),
@@ -3045,8 +3106,10 @@ class _CombinedViewState extends State<CombinedView> {
   Widget buildExpansiomTile(
     int index,
     TextBookLoaded state,
-    Map<int, List<PersonalNote>> noteMap,
-  ) {
+    Map<int, List<PersonalNote>> noteMap, {
+    required List<int> selectedLines,
+    required ({bool top, bool bottom}) joins,
+  }) {
     // [index] הוא מספר הפריט; פריט של מצב רציף עשוי לעטוף כמה שורות מקור.
     final segments = readingSegmentsOf(state);
     final segment = index < segments.length ? segments[index] : null;
@@ -3064,24 +3127,18 @@ class _CombinedViewState extends State<CombinedView> {
       );
     }
     final itemLines = segment?.sourceLineIndices ?? [primaryLineIndex];
-    bool inItem(int line) =>
-        segment?.containsLine(line) ?? line == primaryLineIndex;
-
-    final selectedLines = {
-      for (final selected in state.selectedIndices)
-        if (inItem(selected)) selected,
-    };
     final isSelected = selectedLines.isNotEmpty;
     // גם השורה של לחיצה בפריט שלא פגעה בשורה — הכרטיס שבתוכו שייך לה.
-    final selectedLineIndex = isSelected
-        ? state.selectedIndices.firstWhere(inItem)
-        : primaryLineIndex;
+    final selectedLineIndex = selectedLines.firstOrNull ?? primaryLineIndex;
     final marks = readerLineMarks(state, primaryLineIndex);
     final notesForLine =
         noteMap[primaryLineIndex + 1] ?? const <PersonalNote>[];
 
     ReaderLineHit? hitAt(BuildContext itemContext, Offset globalPosition) =>
         readerItemHit(itemContext, globalPosition, isMultiLine: isMultiLine);
+
+    bool inItem(int line) =>
+        segment?.containsLine(line) ?? line == primaryLineIndex;
 
     int? lineAtPointer() => readerItemPointerLine(
       pointerLine: _selectionPointerLineIndex,
@@ -3382,6 +3439,7 @@ class _CombinedViewState extends State<CombinedView> {
                             isMultiLine: isMultiLine,
                             isSelected: isSelected,
                             selectedLines: selectedLines,
+                            joins: joins,
                             color: theme.colorScheme.primary,
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -3481,21 +3539,29 @@ class _CombinedViewState extends State<CombinedView> {
   Widget _withSelectionGutter({
     required bool isMultiLine,
     required bool isSelected,
-    required Set<int> selectedLines,
+    required List<int> selectedLines,
+    required ({bool top, bool bottom}) joins,
     required Color color,
     required Widget child,
   }) {
     if (isMultiLine) {
       return ReaderLineGutter(
         color: color,
-        selectedLines: selectedLines,
+        selectedLines: selectedLines.toSet(),
         gutter: kSelectionGutterWidth,
+        joinTop: joins.top,
+        joinBottom: joins.bottom,
         child: child,
       );
     }
     return CustomPaint(
       painter: isSelected
-          ? SelectionGutterPainter(color, gutter: kSelectionGutterWidth)
+          ? SelectionGutterPainter(
+              color,
+              gutter: kSelectionGutterWidth,
+              joinTop: joins.top,
+              joinBottom: joins.bottom,
+            )
           : null,
       child: child,
     );
