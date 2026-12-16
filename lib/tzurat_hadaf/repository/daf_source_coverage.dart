@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:otzaria/book_protection/models/book_protection.dart';
 import 'package:otzaria/migration/database/repository/seforim_repository.dart';
 import 'package:otzaria/data/data_providers/sqlite_data_provider.dart';
+import 'package:otzaria/tzurat_hadaf/utils/daf_page_text_profile.dart';
 import 'package:otzaria/tzurat_hadaf/utils/talmud_daf_index_map.dart';
 import 'package:tzurat_hadaf/tzurat_hadaf.dart';
 
@@ -24,6 +25,9 @@ class DafCoveredSource {
   );
   final int bookId, firstLine, lastLine;
   final String title, contentSha256;
+
+  bool get _isValid =>
+      bookId > 0 && title.isNotEmpty && firstLine >= 0 && lastLine >= firstLine;
 }
 
 class DafCoveredRun {
@@ -41,16 +45,28 @@ class DafCoveredRun {
 }
 
 /// המפתח הוא JSON של [tract,page]; כל ריצה שאינה ריקה חייבת רשומה.
+/// [anchored]: עמודים שריצותיהם מעוגנות בעמוד עצמו, עם טווחי המקורות של כל עמוד.
 class DafSourceCoverage {
-  const DafSourceCoverage(this.pages);
+  const DafSourceCoverage(this.pages, {this.anchored = const {}});
   final Map<String, List<DafCoveredRun>> pages;
+  final Map<String, List<DafCoveredSource>> anchored;
   static String pageKey(String tract, String page) => jsonEncode([tract, page]);
   static String textHash(String text) =>
       sha256.convert(utf8.encode(text)).toString();
 
+  /// המקורות של עמוד [key] בלי לטעון אותו; אינם מאומתים עד [verify].
+  Iterable<DafCoveredSource> sourcesOf(String key) =>
+      anchored[key] ??
+      [for (final run in pages[key] ?? const <DafCoveredRun>[]) ?run.source];
+
   List<DafCoveredRun> verify(DafPage page) {
-    final records = pages[pageKey(page.tract, page.page)];
-    if (records == null) throw StateError('Missing reviewed page coverage');
+    final key = pageKey(page.tract, page.page);
+    final records = pages[key];
+    if (records == null) {
+      final sources = anchored[key];
+      if (sources == null) throw StateError('Missing reviewed page coverage');
+      return _anchoredRuns(page, sources);
+    }
     final expected = <(int, int), DafCoveredRun>{};
     for (final entry in records) {
       if (expected.containsKey((entry.element, entry.run)) ||
@@ -58,11 +74,7 @@ class DafSourceCoverage {
         throw StateError('Ambiguous reviewed run coverage');
       }
       final source = entry.source;
-      if (source != null &&
-          (source.bookId <= 0 ||
-              source.title.isEmpty ||
-              source.firstLine < 0 ||
-              source.lastLine < source.firstLine)) {
+      if (source != null && !source._isValid) {
         throw StateError('Invalid covered source');
       }
       expected[(entry.element, entry.run)] = entry;
@@ -79,6 +91,128 @@ class DafSourceCoverage {
     }
     if (expected.isNotEmpty) throw StateError('Extraneous reviewed coverage');
     return records;
+  }
+
+  /// רשומות הריצות של עמוד מעוגן: עוגן — המקור שבטווחו השורה שלו, בלי עוגן — ללא מקור.
+  /// יעד ([DafRun.target]) אינו תלות: הוא אינו נבדק מול [sources].
+  // חתימת העמוד כוללת את הטקסט ואת העוגנים; חתימות הריצות נגזרות מהטקסט המאומת.
+  static List<DafCoveredRun> _anchoredRuns(
+    DafPage page,
+    List<DafCoveredSource> sources,
+  ) {
+    final books = <String, int>{};
+    for (final (i, source) in sources.indexed) {
+      if (!source._isValid) throw StateError('Invalid covered source');
+      if (books.putIfAbsent(source.title, () => source.bookId) !=
+              source.bookId ||
+          sources
+              .take(i)
+              .any(
+                (other) =>
+                    other.bookId == source.bookId &&
+                    other.firstLine <= source.lastLine &&
+                    source.firstLine <= other.lastLine,
+              )) {
+        throw StateError('Ambiguous covered sources');
+      }
+    }
+    final used = <int>{};
+    final records = <DafCoveredRun>[];
+    for (final (e, element) in page.elements.indexed) {
+      for (final (r, run) in element.runs.indexed) {
+        if (run.text.isEmpty) continue;
+        DafCoveredSource? covered;
+        if (run.source case final anchor?) {
+          final address =
+              anchor.sourceIndex >= 0 &&
+                  anchor.sourceIndex < page.sourceDetails.length
+              ? page.sourceDetails[anchor.sourceIndex]
+              : null;
+          final line = address?.lineIndex;
+          final match = sources.indexWhere(
+            (source) =>
+                line != null &&
+                source.title == address!.title &&
+                source.firstLine <= line &&
+                line <= source.lastLine,
+          );
+          if (match < 0) throw StateError('Anchored run outside coverage');
+          used.add(match);
+          covered = sources[match];
+        }
+        records.add(
+          DafCoveredRun(
+            e,
+            r,
+            textHash(run.text),
+            source: covered,
+            reviewedUnrestricted: covered == null,
+          ),
+        );
+      }
+    }
+    if (used.length != sources.length) {
+      throw StateError('Extraneous reviewed coverage');
+    }
+    return records;
+  }
+
+  /// עמוד מעוגן במסד: ריצה עם טקסט נושאת עוגן או null מפורש, ואחריו אפשר יעד;
+  /// ריצה ריקה או של U+0020 בלבד — בלי סיווג. [DafPage.fromJson] אינו דוחה צורות אחרות.
+  /// עוגן: `[srcIndex, firstWord, nWords]`, או `[srcIndex, firstWord, nSource, nText]`
+  /// כשהדפוס שונה מהמקור (`nSource` 0: תוספת). יעד: אינדקס ב-`srcs`.
+  static void requireAnchoredRuns(Map<String, dynamic> json) {
+    final srcs = switch (json['srcs']) {
+      final List<dynamic> list => list,
+      _ => const <dynamic>[],
+    };
+    Object? address(int index) =>
+        index >= 0 && index < srcs.length ? srcs[index] : null;
+    bool isLine(int index) => switch (address(index)) {
+      {'title': final String title, 'lineIndex': final int line} =>
+        title.isNotEmpty && line >= 0,
+      _ => false,
+    };
+    // היעד מזוהה לפי שם הספר והכתובת; מספר השורה הוא רמז, ולכן אינו נדרש.
+    bool isTarget(int index) => switch (address(index)) {
+      {'title': final String title, 'ref': final String ref} =>
+        title.isNotEmpty && ref.isNotEmpty,
+      _ => false,
+    };
+    bool isAnchor(Object? anchor, int words) => switch (anchor) {
+      null => true,
+      [final int index, final int first, final int n] =>
+        first >= 0 && n > 0 && n == words && isLine(index),
+      [
+        final int index,
+        final int first,
+        final int nSource,
+        final int nText,
+      ] =>
+        first >= 0 &&
+            nSource >= 0 &&
+            nText > 0 &&
+            nText == words &&
+            isLine(index),
+      _ => false,
+    };
+    for (final element in json['els'] as List) {
+      for (final run in (element as Map)['runs'] as List) {
+        final text = (run as List).first as String;
+        final blank = text.codeUnits.every((unit) => unit == 0x20);
+        final valid = switch (run) {
+          [_, _] => blank,
+          [_, _, final Object? anchor] =>
+            !blank && isAnchor(anchor, wordRanges(text).length),
+          [_, _, final Object? anchor, final int target] =>
+            !blank &&
+                isAnchor(anchor, wordRanges(text).length) &&
+                isTarget(target),
+          _ => false,
+        };
+        if (!valid) throw StateError('Invalid anchored run');
+      }
+    }
   }
 }
 
@@ -413,6 +547,8 @@ Future<BookProtection> dafPageProtection(
 /// מצלם את הבחירה לפני await, כדי לאשר ולהעתיק בדיוק אותו טקסט.
 /// [loader] טוען את העמוד השמור: הבחירה נעשתה על המוצג, והאישור נעשה על השמור.
 /// [forPrint] בודק את מגבלת ההדפסה; לספר הבסיס נספרות רק שורותיו שלו.
+/// אותיות ציון (`mk`) אינן בטקסט המוחזר, אלא אם הבחירה כולה אותיות ציון. המגבלות
+/// והמקורות נבדקים על כל הבחירה.
 Future<DafCoveredText> coveredDafSelection(
   DafSelectionController selection,
   Future<DafPage> Function(int) loader,
@@ -440,21 +576,30 @@ Future<DafCoveredText> coveredDafSelection(
     // הטקסט נלקח מהעמודים שהבחירה רואה; העמוד השמור לבדיקת המקורות.
     shown[p] = await selection.loader(p);
   }
-  final snapshot = DafSelectionController(
-    length: selection.length,
-    loader: (i) async => shown[i]!,
-  );
-  try {
+  DafSelectionController select(Map<int, DafPage> pages) {
+    final copy = DafSelectionController(
+      length: selection.length,
+      loader: (i) async => pages[i]!,
+    );
     // Endpoints first: ranges uses logical ranks, not physical element indices.
-    snapshot.register(a.page, shown[a.page]!);
-    if (b.page != a.page) snapshot.register(b.page, shown[b.page]!);
+    copy.register(a.page, pages[a.page]!);
+    if (b.page != a.page) copy.register(b.page, pages[b.page]!);
     // בחירת עמוד שלם (Ctrl+A) כוללת את כל הזרמים; begin/extend נשארים בזרם אחד.
     if (wholePage case final page?) {
-      snapshot.selectPage(page);
+      copy.selectPage(page);
     } else {
-      snapshot.begin(a.page, a.element, a.offset);
-      snapshot.extend(b.page, b.element, b.offset);
+      copy.begin(a.page, a.element, a.offset);
+      copy.extend(b.page, b.element, b.offset);
     }
+    return copy;
+  }
+
+  final snapshot = select(shown);
+  final unmarked = select({
+    for (final MapEntry(:key, :value) in shown.entries)
+      key: maskDafMarks(value),
+  });
+  try {
     for (var p = a.page; p <= b.page; p++) {
       final page = shown[p]!;
       snapshot.register(p, page);
@@ -478,7 +623,8 @@ Future<DafCoveredText> coveredDafSelection(
         selectedBookSegments: baseLines,
       );
     }
-    final text = await snapshot.selectedText();
+    final plain = withoutMaskedMarks(await unmarked.selectedText());
+    final text = plain.isEmpty ? await snapshot.selectedText() : plain;
     policy.assertCurrentLibrary();
     return (
       text: text,
@@ -487,6 +633,7 @@ Future<DafCoveredText> coveredDafSelection(
     );
   } finally {
     snapshot.dispose();
+    unmarked.dispose();
   }
 }
 

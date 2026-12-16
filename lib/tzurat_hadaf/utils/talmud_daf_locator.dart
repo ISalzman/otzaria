@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:otzaria/models/books.dart';
@@ -30,6 +31,7 @@ class TalmudDafLocation {
 /// מסכת בבלי שבמסד, או שאין לו כותרות "דף" בתוכן העניינים.
 ///
 /// [toc] - תוכן העניינים אם כבר נטען; אחרת נקרא מהספר.
+/// [landsOn] - לשורה שנפרשת על כמה עמודים: העמוד הראשון שעונה עליו (תוצאת חיפוש).
 Future<TalmudDafLocation?> locateTalmudDaf(
   TextBook book,
   int textIndex,
@@ -38,6 +40,7 @@ Future<TalmudDafLocation?> locateTalmudDaf(
   DafSourceProtectionResolver? verifySource,
   TalmudDafRef? preferredPage,
   double intraLineFraction = 0,
+  FutureOr<bool> Function(DafPage page)? landsOn,
 }) async {
   if (source is DafSourceIndexedPages) {
     final indexed = source as DafSourceIndexedPages;
@@ -45,7 +48,11 @@ Future<TalmudDafLocation?> locateTalmudDaf(
     if (coverage != null) {
       final index = indexed.sourceIndex;
       final entries = index?.forBook(book) ?? const <FixedPageSourceEntry>[];
-      final nearest = nearestFixedPageSource(entries, textIndex);
+      // מקום שנשמר נשאר במהדורה שלו גם כשהספר אינו ראשי בה.
+      final nearest = nearestFixedPageSource(
+        index?.openingsOf(book) ?? const [],
+        textIndex,
+      );
       if (nearest != null) {
         // שורה שנמשכת על כמה עמודים: העמוד שנבחר, או לפי המקום בתוך השורה.
         final byPage = <(String, String), FixedPageSourceEntry>{};
@@ -85,6 +92,17 @@ Future<TalmudDafLocation?> locateTalmudDaf(
           verifySource,
         )) {
           return null;
+        }
+        if (landsOn != null && hinted == null && covering.length > 1) {
+          target = await _landingPage(
+            target,
+            covering,
+            textIndex,
+            landsOn,
+            coverage,
+            source,
+            verifySource,
+          );
         }
         final tract = target.entry.page.tract;
         final pages = source.pages(tract);
@@ -139,6 +157,32 @@ String? _editionOf(String tract) {
   } on FormatException {
     return null;
   }
+}
+
+Future<({FixedPageSourceEntry entry, int line})> _landingPage(
+  ({FixedPageSourceEntry entry, int line}) target,
+  List<FixedPageSourceEntry> covering,
+  int line,
+  FutureOr<bool> Function(DafPage page) landsOn,
+  DafSourceCoverage coverage,
+  TalmudDafPageSource source,
+  DafSourceProtectionResolver? verifySource,
+) async {
+  if (target.line != line) return target;
+  for (final entry in covering) {
+    final DafPage page;
+    try {
+      page = await source.load(entry.page);
+    } on Object {
+      continue;
+    }
+    if (!await landsOn(page)) continue;
+    if (entry == target.entry ||
+        await _verifyLocation(entry, coverage, source, verifySource)) {
+      return (entry: entry, line: line);
+    }
+  }
+  return target;
 }
 
 Future<bool> _verifyLocation(

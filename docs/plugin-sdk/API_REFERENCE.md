@@ -3036,7 +3036,8 @@ await Otzaria.call('reader.scrollToSection', { sectionIndex: 42 });
 מה נתמך **בפועל** בהקשר הקריאה הנוכחי, כדי שתוסף לא ינסה פעולה שאינה
 קיימת במשטח שבו המשתמש נמצא. הדגשות מצוירות רק בטור הטקסט הראשי — לא
 בחלוניות המפרשים — ו-PDF אינו תומך בהדגשות וב-`reader.getSelection`.
-בצורת הדף (`fixedPage`) אין הדגשות, ופריטי התפריט מוצגים ב-`mainText`. כשהבחירה ממופה במדויק לשורה אחת של הספר, `reader.getSelection` מחזיר `start`/`end` בשורה; כשהיא ממופה לכמה שורות, היא מתוארת ב-`sections`. בחירה אחרת (למשל ממפרש) מוחזרת בלי `start`/`end`, ורק אחרי בדיקת מגבלות המו"ל של כל ספר שנבחר ממנו. בחירה שחורגת ממגבלה אינה מוחזרת.
+בצורת הדף (`fixedPage`, מ-0.9.99) הדגשות מצוירות על טקסט הספר הראשי שבעמוד, ברמת מילים שלמות (תחילת הטווח וסופו מתרחבים לגבולות המילה). פריטי התפריט מוצגים ב-`mainText`. כשהבחירה ממופה במדויק לשורה אחת של הספר, `reader.getSelection` מחזיר `start`/`end` בשורה; כשהיא ממופה לכמה שורות, היא מתוארת ב-`sections`. בחירה אחרת (למשל ממפרש) מוחזרת בלי `start`/`end`, ורק אחרי בדיקת מגבלות המו"ל של כל ספר שנבחר ממנו. בחירה שחורגת ממגבלה אינה מוחזרת.
+בעמוד שאין בו כתובות שורה, המילים נמצאות לפי מפת הכיסוי: טקסט הקטע ממוקם בשורה השמורה לפי האותיות בלבד (בלי ניקוד ופיסוק), ורק בטקסט הספר הראשי. קטע שאי אפשר למקם בשורה פעם אחת בדיוק מודגש כולו רק כשההדגשה היא של השורה כולה; הדגשה של מילים מסוימות מדלגת עליו. בעמוד בלי כתובות ובלי כיסוי ההדגשה אינה מוצגת, אף ש-`highlights` הוא `true`.
 
 | שדה | משמעות |
 |-----|--------|
@@ -3084,7 +3085,8 @@ const { data } = await Otzaria.call('reader.getFixedPageInfo');
 
 אינו נכשל כשאין צורת דף: `available` אומר שיש לספר צורת דף, `active` שהיא
 מוצגת, ו-`ready` שהכרך נפתח ושאר המתודות זמינות. `edition.id` ו-`edition.name` הם
-`null` במסד עמודים עצמאי.
+`null` במסד עמודים עצמאי. כשכמה מהדורות מוצגות כאחת, `name` הוא שם הקבוצה ו-`id`
+נשאר מזהה המהדורה שנפתחה.
 
 ### `reader.getFixedPagePages`
 **הרשאה:** `reader.fixed_page` · **מגרסה:** 0.9.99
@@ -3144,16 +3146,22 @@ const { data } = await Otzaria.call('reader.getFixedPageLayout', {
 | `page`, `edition` | העמוד והמהדורה, כמו ב-`getFixedPageInfo` |
 | `size` | `{ width, height }` של העמוד |
 | `sources` | מקורות העמוד: `{ index, ref, title, lineIndex }` |
-| `elements[]` | שורה, כותרת או כותרת עליונה שצוירה: `element` (מיקום בעמוד), `kind` (`g`/`r`/`t`/`mg`), `stream` (הזרם הלוגי, שלפיו הטקסט נמשך משורה לשורה), `streamOrder`, `commentaryKind`, `header`, `classes`, `bounds`, `baseline`, `scaleX`, `runs` |
+| `elements[]` | שורה, כותרת או כותרת עליונה שצוירה: `element` (מיקום בעמוד), `row` (מספר השורה בכותרת שנשברת לכמה שורות, אחרת 0), `kind` (`g`/`r`/`t`/`mg`), `stream` (הזרם הלוגי, שלפיו הטקסט נמשך משורה לשורה), `streamOrder`, `commentaryKind`, `header`, `classes`, `bounds`, `baseline`, `scaleX`, `runs` |
 | `runs[]` | `run`, `rect` (המלבן של הריצה בשורה), `start`/`end` (טווח UTF-16 בטקסט האלמנט), `text`, `textWithheld`, `withheldReason`, `font` (`role`, `family`, `size`, `bold`), `isMark` (סימן הפניה מוגבה), `baseline`, `rise`, `source`, `words` ו-`clusters` |
 | `frames[]`, `diagrams[]` | מסגרות פתיחת המסכת ותרשימים: `{ element, rect }`; לתרשים גם `altText` ו-`textWithheld` |
+| `rules[]` | קווים מפרידים: `{ element, rect }` |
 | `text` | `{ available, withheldReason, partial }` לעמוד כולו |
+
+כותרת בכמה שורות נמסרת כרשומה לכל שורה, עם אותו `element`. ריצה שנמשכת לשורה
+הבאה מופיעה בשתיהן, בכל אחת עם חלקה: `text`, `start`/`end`, התיבות והעוגן.
 
 **עוגן מקור** (`run.source`): `{ sourceIndex, ref, title, lineIndex, wordStart, wordEnd, bookId, bookTitle }`.
 `lineIndex` מבוסס-0 בספר המקור, והמילים `[wordStart, wordEnd)` נספרות לפי חוזה
 הספירה של DAF-FORMAT (כפי ש-`wordRanges` של החבילה סופר): השורה
 השמורה בלי תגיות (תגית בלוק נחשבת רווח), אחרי פענוח ישויות HTML, וכל רצף בלי
-רווח (`\s` של RegExp) הוא מילה. `bookId`
+רווח (`\s` של RegExp) הוא מילה. כשהדפוס שונה מהמקור הטווח הוא כל מילות המקור
+שהריצה מחליפה, ומספרן אינו בהכרח מספר המילים המודפסות; `wordStart` השווה
+ל-`wordEnd` הוא תוספת של הדפוס לפני המילה הזאת. `bookId`
 ו-`bookTitle` הם הספר הרשמי שהמיפוי המאושר של העמוד מצביע עליו. סימני הפניה
 (`isMark`) אין להם עוגן.
 

@@ -28,7 +28,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:tzurat_hadaf/tzurat_hadaf.dart';
+import 'package:otzaria/models/link_types.dart';
 import 'package:otzaria/models/links.dart';
+import 'package:otzaria/personal_notes/bloc/personal_notes_bloc.dart';
+import 'package:otzaria/personal_notes/utils/open_personal_notes_target.dart';
+import 'package:otzaria/personal_notes/utils/personal_notes_book_key.dart';
+import 'package:otzaria/utils/navigation/talmud_bavli_open_format.dart';
 import 'package:otzaria/tabs/models/tab.dart';
 import 'package:otzaria/tabs/models/text_tab.dart';
 import 'package:otzaria/text_book/bloc/text_book_state.dart';
@@ -54,6 +59,7 @@ import '../models/daf_reader_geometry.dart';
 import '../repository/daf_commentary_repository.dart';
 import '../repository/daf_divine_names.dart';
 import '../utils/daf_page_text_profile.dart';
+import 'daf_highlights.dart';
 import 'daf_print.dart';
 import 'daf_print_range.dart';
 import 'daf_selection_actions.dart';
@@ -68,6 +74,7 @@ import 'package:otzaria/text_book/view/widgets/book_source_banner.dart';
 import 'package:otzaria/text_book/view/reading_viewport/line_scroll_controller.dart';
 import 'package:otzaria/data/data_providers/sqlite_data_provider.dart';
 import 'package:otzaria/migration/database/repository/seforim_repository.dart';
+import 'package:otzaria/tzurat_hadaf/repository/fixed_page_layout_export.dart';
 import 'package:otzaria/tzurat_hadaf/repository/talmud_daf_repository.dart';
 import 'package:otzaria/tzurat_hadaf/utils/talmud_daf_index_map.dart';
 import 'package:otzaria/tzurat_hadaf/utils/talmud_daf_locator.dart';
@@ -119,6 +126,7 @@ class TalmudDafBookView extends StatefulWidget {
     this.lines,
     this.tab,
     this.openBookCallback,
+    this.resolveTarget = DafCommentaryRepository.resolveOfficialTarget,
     this.initialSidebarTabIndex,
     this.sidebarTabNotifier,
     this.focusKey,
@@ -142,6 +150,9 @@ class TalmudDafBookView extends StatefulWidget {
   final LineScrollController? lines;
   final TextBookTab? tab;
   final void Function(OpenedTab)? openBookCallback;
+
+  /// איתור הספר והשורה של יעד שנלחץ בעמוד.
+  final DafTargetResolver resolveTarget;
   final int? initialSidebarTabIndex;
   final ValueNotifier<int?>? sidebarTabNotifier;
   final Object? focusKey;
@@ -184,6 +195,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
   final _pageProtection =
       <(SeforimRepository?, String, String), Future<BookProtection>>{};
   int _protectionRequest = 0;
+  DafHighlightBinding? _highlights;
 
   @override
   void initState() {
@@ -204,6 +216,8 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
         onSelectedTextChanged: widget.onSelectedTextChanged,
         openLeftPaneTab: widget.openLeftPaneTab,
         currentSelection: () => _commands.selection,
+        verifiedSources: () async =>
+            await _commands.verifiedSources?.call() ?? const [],
       );
       _commands.attachSelectionPrint(_printSelection);
       _commands.flushSelection = () async {
@@ -217,6 +231,18 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _actions?.reset();
       });
+      final highlights = _highlights = DafHighlightBinding(
+        bloc: tab.bloc,
+        notes: context.read<PersonalNotesBloc?>(),
+        loadPageLinks: _commentaries?.page,
+      );
+      highlights.controller
+        ..onNoteTap = _openNote
+        ..coverageFor = (page) =>
+            _held?.coverage?.pages[DafSourceCoverage.pageKey(
+              page.tract,
+              page.page,
+            )];
     }
   }
 
@@ -227,6 +253,34 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
       oldWidget.sidebarTabNotifier?.removeListener(_openRequestedSidebarTab);
       widget.sidebarTabNotifier?.addListener(_openRequestedSidebarTab);
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _highlights?.palette = DafHighlightPalette.of(
+      Theme.of(context).colorScheme,
+    );
+  }
+
+  void _openNote(int line) {
+    final notes = context.read<PersonalNotesBloc?>();
+    if (notes == null) return;
+    widget.tab?.bloc
+      ?..add(UpdateSelectedIndex(line))
+      ..add(HighlightLine(line));
+    openPersonalNotesTarget(
+      notes,
+      bookId: personalNotesBookKey(widget.book),
+      categoryId: widget.book.categoryId,
+      lineNumber: line + 1,
+      visibleLineIndices: _pageLines,
+    );
+    setState(() {
+      _paneIndex = kNotesTabIndex;
+      _paneOpen = true;
+    });
+    _commands.reportSidebar(_paneIndex);
   }
 
   Future<void> _printCurrent() async {
@@ -249,11 +303,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
     final request = notifier?.value;
     if (request == null || _actions == null) return;
     notifier!.value = null;
-    final selection = _commands.selection;
-    if (selection != null && !selection.hasSelection) {
-      unawaited(_actions!.flush(selection));
-    }
-    _actions!.handleDynamicCopy(request, selection);
+    unawaited(_actions!.handleDynamicCopy(request, _commands.selection));
   }
 
   void _openRequestedSidebarTab() {
@@ -285,6 +335,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
       return;
     }
     _sources = sources;
+    _highlights?.focus = _sources;
     _openSidebarTab(kCommentaryTabIndex);
     _setSegmentScope(true);
   }
@@ -346,11 +397,13 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
     if (widget.tab == null) return;
     if (sources.isEmpty || sources.any((s) => s is! DafCoveredTextSource)) {
       _sources = const [];
+      _highlights?.focus = _sources;
       _selectSegment(false);
       _refreshCommentary();
       return;
     }
     _sources = sources;
+    _highlights?.focus = _sources;
     if (isMark) _paneIndex = kCommentaryTabIndex;
     if (!_paneOpen) {
       setState(() => _paneOpen = true);
@@ -361,6 +414,32 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
       _refreshCommentary();
     } else {
       _setSegmentScope(true);
+    }
+  }
+
+  /// לחיצה על ריצה עם יעד פותחת אותו כמו כל קישור. כשהכתובת אינה בספר נפתח הספר
+  /// מתחילתו, וכשהספר אינו בספרייה רק מוצגת הודעה.
+  Future<void> _openTarget(DafTextSource target) async {
+    DafResolvedTarget? found;
+    try {
+      found = await widget.resolveTarget(target);
+    } catch (error) {
+      debugPrint('[TalmudDaf] target not resolved: $error');
+    }
+    if (!mounted) return;
+    final title = target.title ?? target.ref;
+    if (found == null) {
+      UiSnack.show(CommonMessages.cannotOpenBook(title));
+      return;
+    }
+    await openLinkTarget(
+      dafTargetLink(target, found),
+      (tab) => widget.openBookCallback!(tab),
+    );
+    if (found.line == null && mounted) {
+      UiSnack.show(
+        CommonMessages.headerNotFoundOpeningStart(target.ref, title),
+      );
     }
   }
 
@@ -441,6 +520,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
     if (listEquals(_pageLines, ordered) && _visibleTitle == title) return;
     _visibleTitle = title;
     _pageLines = ordered;
+    _highlights?.pageLines = ordered;
     if (ordered.isNotEmpty) {
       widget.tab?.bloc.add(UpdateVisibleIndecies(ordered, currentTitle: title));
       widget.onVisibleLinesChanged?.call(ordered);
@@ -456,6 +536,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
     if (selection != null) {
       unawaited(_actions?.selectionChanged(selection, _sources));
     }
+    _highlights?.focus = _sources;
     if (_sources.isEmpty) _selectSegment(false);
     if (_paneOpen && _segmentScope) _setSegmentScope(true);
   }
@@ -502,8 +583,13 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
     String tractLabel(String tract) => source.integrated == null
         ? tract
         : (jsonDecode(tract) as List)[1] as String;
+    // בקשה לפי שורות נשארת במהדורה הפתוחה; רק בחירת טווח מציעה את כל הקבוצה.
     final pages = job.kind == DafPrintKind.range
-        ? dafPrintEditionPages(source, location.tract)
+        ? dafPrintEditionPages(
+            source,
+            location.tract,
+            wholeGroup: job.lines == null,
+          )
         : job.pages;
     final offset = pages.indexWhere((p) => p.tract == location.tract);
     if (offset < 0 ||
@@ -551,6 +637,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
         pages,
         offset + job.current,
         tractLabel: tractLabel,
+        groupTitle: source.presentation(location.tract).group?.title,
         labelForPage: (i) => pages[i].tract == location.tract
             ? map.labelForPage(i - offset)
             : null,
@@ -659,7 +746,9 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
               },
               transformPage: dafPrintTransform(printProfile),
               style: job.style,
+              styleFor: dafPrintStyles(repository, location.tract, job.style),
               layout: layout,
+              firstSide: repository.firstSideOf,
               format: format,
               pageMargin: margin,
               tractLabel: tractLabel,
@@ -962,6 +1051,45 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
     return true;
   }
 
+  /// לשורה שנפרשת על כמה עמודים: העמוד של היעד בשורה, לפי המיקום שבקר השורות
+  /// מפרסם לפני הניווט; [initial] — פתיחה מתוצאת חיפוש, בהתאמה הראשונה.
+  FutureOr<bool> Function(DafPage page)? _landing(
+    int line, {
+    bool initial = false,
+  }) {
+    final state = widget.tab?.bloc.state;
+    final highlights = _highlights;
+    if (state is! TextBookLoaded ||
+        highlights == null ||
+        line < 0 ||
+        line >= state.content.length) {
+      return null;
+    }
+    final target = widget.lines?.position.value;
+    final landing = dafLandingFor(
+      state,
+      line,
+      target != null && target.isTarget && target.topLine == line
+          ? target.intraLineFraction
+          : 0,
+      firstMatch: initial && state.searchResultNavigation?.line == line,
+    );
+    final match = landing?.match;
+    highlights.currentSearch = match == null
+        ? null
+        : (line: line, match: match);
+    if (landing == null) return null;
+    final title = state.book.title;
+    final stored = state.content[line];
+    return (page) => highlights.controller.landsOn(
+      page,
+      title,
+      line,
+      landing.words,
+      stored: stored,
+    );
+  }
+
   /// ניווט לשורת טקסט: לעמוד שבו היא נמצאת.
   Future<void> _navigate(int line) async {
     final request = ++_navigationRequest;
@@ -979,6 +1107,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
       // ניווט מפורש: רק עמוד היעד, אחרת המקום בתוך השורה קובע.
       preferredPage: TalmudDafRef.fromViewHint(target?.viewHint),
       intraLineFraction: target?.intraLineFraction ?? 0,
+      landsOn: _landing(line),
     );
     if (_disposed ||
         !mounted ||
@@ -997,6 +1126,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
       _visibleTitle = null;
       _sources = const [];
       _actions?.reset();
+      _highlights?.focus = _sources;
       setState(() {
         _found = location;
         _location = Future.value(location);
@@ -1079,6 +1209,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
               (target == null ? widget.tab?.lastFixedPage : null),
           intraLineFraction:
               position?.intraLineFraction ?? _openingFraction(line),
+          landsOn: _landing(line, initial: true),
         );
       } while (!_disposed && mounted && epoch != lines?.navigationEpoch.value);
     }
@@ -1144,6 +1275,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
     _commands.detachSelectionPrint(_printSelection);
     _actions?.dispose();
     _commands.dispose();
+    _highlights?.dispose();
     _navigator.dispose();
     _disposed = true;
     _held?.release();
@@ -1199,6 +1331,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
           onToggleCommentary: widget.tab == null ? null : _toggleCommentary,
           onTextSources: _textSources,
           onSegmentTap: widget.tab == null ? null : _segmentTapped,
+          onTargetTap: widget.openBookCallback == null ? null : _openTarget,
           requireCoveredSources: true,
           onVisiblePagesChanged: _visiblePages,
           textProfile: profile,
@@ -1208,6 +1341,7 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
             final page = location.map.stems.indexOf(ref.page);
             return page < 0 ? null : location.map.labelForPage(page);
           },
+          highlights: _highlights?.controller,
         );
         final tab = widget.tab;
         if (tab == null) return readerWith(null);
@@ -1271,12 +1405,29 @@ class _TalmudDafBookViewState extends State<TalmudDafBookView> {
   }
 }
 
-/// עמודי המסכת ולצידה הכרכים הסמוכים באותה מהדורה.
+/// הקישור שפותח את [found], ספר היעד של ריצה; בלי שורה — תחילת הספר.
+@visibleForTesting
+Link dafTargetLink(DafTextSource target, DafResolvedTarget found) => Link(
+  heRef: target.ref,
+  index1: 1,
+  path2: found.book.title,
+  index2: (found.line ?? 0) + 1,
+  connectionType: LinkTypes.reference,
+  targetBookId: found.book.id,
+  targetCategoryId: found.book.categoryId,
+  targetFileType: found.book.fileType,
+);
+
+/// עמודי המסכת ולצידה הכרכים הסמוכים באותה מהדורה, ועם [wholeGroup] כל הכרכים
+/// של הקבוצה שהמהדורה מוצגת בה.
 @visibleForTesting
 List<DafPageRef> dafPrintEditionPages(
   TalmudDafRepository source,
-  String tract,
-) {
+  String tract, {
+  bool wholeGroup = true,
+}) {
+  final group = wholeGroup ? source.groupTracts(tract) : null;
+  if (group != null) return [for (final name in group) ...source.pages(name)];
   final tracts = source.tracts.map((t) => t.name).toList();
   final edition = source.integrated == null
       ? null
@@ -1296,6 +1447,27 @@ List<DafPageRef> dafPrintEditionPages(
   return [
     for (final name in tracts.sublist(first, last + 1)) ...source.pages(name),
   ];
+}
+
+/// הסגנון של כל עמוד בהדפסה: [style] של הכרך הפתוח [tract], ולמהדורה אחרת
+/// בקבוצה אותו סגנון בגופנים שלה.
+@visibleForTesting
+Future<DafStyle> Function(DafPageRef page) dafPrintStyles(
+  TalmudDafRepository source,
+  String tract,
+  DafStyle style,
+) {
+  final edition = fixedPageEditionOf(tract).editionId;
+  final others = <String, Future<DafStyle>>{};
+  return (page) {
+    if (fixedPageEditionOf(page.tract).editionId == edition) {
+      return Future.value(style);
+    }
+    return others[page.tract] ??= () async {
+      final set = await loadTalmudDafFontsFor(source, page.tract);
+      return style.copyWith(fonts: set.fonts, faces: set.faces);
+    }();
+  };
 }
 
 /// ההדפסה עוברת את המרת הטקסט של הקורא (ניקוד, טעמים, פיסוק ושמות הקודש).

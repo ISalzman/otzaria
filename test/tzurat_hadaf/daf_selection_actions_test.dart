@@ -23,6 +23,7 @@ import 'package:otzaria/text_book/utils/commentators_context_menu.dart';
 import 'package:otzaria/text_book/view/selection/selected_text_copy.dart';
 import 'package:otzaria/text_display/text_display_exports.dart';
 import 'package:otzaria/tzurat_hadaf/models/daf_reader_actions.dart';
+import 'package:otzaria/tzurat_hadaf/repository/daf_selection_sources.dart';
 import 'package:otzaria/tzurat_hadaf/repository/daf_source_coverage.dart';
 import 'package:otzaria/tzurat_hadaf/view/daf_selection_actions.dart';
 import 'package:otzaria/widgets/misc/app_popup_menu.dart';
@@ -255,6 +256,94 @@ void main() {
     expect(copied.single.plainText, 'ברוך אתה ועוד');
   });
 
+  testWidgets('reference marks reach neither the clipboard nor the search', (
+    t,
+  ) async {
+    late BuildContext context;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (c) {
+            context = c;
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    final copied = <({String plainText, String htmlText})>[];
+    debugSelectedTextCopyHandler = copied.add;
+    final json = pageJson(_book, 'ב-א');
+    json['srcs'] = [
+      {'ref': 'ברכות ב.', 'title': _book, 'lineIndex': 1},
+    ];
+    (json['els'] as List<Map<String, Object?>>).single['runs'] = [
+      [
+        'א',
+        ['mk'],
+        null,
+      ],
+      [
+        _text,
+        <String>[],
+        [0, 0],
+      ],
+    ];
+    final page = DafPage.fromJson(json);
+    final coverage = DafSourceCoverage(
+      const {},
+      anchored: {
+        DafSourceCoverage.pageKey(page.tract, page.page): const [
+          DafCoveredSource(1, _book, 1, 1, 'x'),
+        ],
+      },
+    );
+    final marked = DafSelectionController(length: 1, loader: (_) async => page)
+      ..register(0, page)
+      ..begin(0, 0, 0)
+      ..extend(0, 0, 1 + _text.length);
+    addTearDown(marked.dispose);
+    final subject = DafSelectionActions(
+      tab: tab,
+      settings: SettingsState.initial,
+      coveredText: (selection, {forPrint = false}) => coveredDafSelection(
+        selection,
+        (_) async => page,
+        coverage,
+        forPrint: forPrint,
+        resolve: (_) async => BookProtection.none,
+      ),
+      fallbackLine: () => 0,
+      showSegmentCommentary: (_) {},
+      openSidebarTab: (_) {},
+      onSelectedTextChanged: (text, line, column) =>
+          reported.add((text, line, column)),
+      openLeftPaneTab: (_, {searchText}) =>
+          reported.add((searchText, null, null)),
+    );
+    await t.runAsync(() async {
+      await subject.copy(marked);
+      await subject.selectionChanged(marked, await marked.selectedSources());
+    });
+    expect(await marked.selectedText(), 'א$_text');
+    expect(copied.single.plainText, _text);
+    expect(copied.single.htmlText, isNot(contains('א$_text')));
+    // המיפוי לשורת הספר לא השתנה: השורה ידועה, ובלי עמודה מדויקת.
+    expect(reported, [(_text, 1, null)]);
+
+    reported.clear();
+    final search = subject
+        .contextMenu(context, Offset.zero, (
+          selection: marked,
+          sources: const [],
+          word: null,
+          sourceWord: null,
+        ))
+        .firstWhere((entry) => entry.label?.startsWith('חפש "') ?? false);
+    search.onTap!();
+    expect(reported.single.$1, isNotNull);
+    expect(reported.single.$1, isNot(startsWith('א')));
+  });
+
   test('copy snapshots text before waiting for its sources', () async {
     final copied = <({String plainText, String htmlText})>[];
     debugSelectedTextCopyHandler = copied.add;
@@ -331,6 +420,28 @@ void main() {
     );
     final paragraph = entries.firstWhere((e) => e.label == 'העתק את כל הפסקה');
     expect(paragraph.enabled, isTrue);
+    final state = tab.bloc.state as TextBookLoaded;
+    tab.bloc.emit(state.copyWith(book: state.book.copyWith(id: 103)));
+    AppContextMenuEntry paragraphFor(int bookId) => subject
+        .contextMenu(
+          context,
+          Offset.zero,
+          (
+            selection: selection,
+            sources: [
+              DafCoveredTextSource(
+                DafCoveredSource(bookId, _book, 1, 1, 'hash'),
+                1,
+                'ברכות ב.',
+              ),
+            ],
+            word: 'אתה',
+            sourceWord: 1,
+          ),
+        )
+        .firstWhere((e) => e.label == 'העתק את כל הפסקה');
+    expect(paragraphFor(103).enabled, isTrue);
+    expect(paragraphFor(104).enabled, isFalse);
     final copyAs = entries.firstWhere((e) => e.label == 'העתק כ...');
     expect(copyAs.enabled, isFalse);
     final commentators = entries.firstWhere(
@@ -563,10 +674,8 @@ void main() {
       selection,
       await selection.selectedSources(),
     );
-    // ה-KeyDown של Ctrl בקיצור "העתק פסקה עם..." מריץ flush לפני הקיצור.
-    await subject.flush(selection);
     final state = tab.bloc.state as TextBookLoaded;
-    subject.handleDynamicCopy(
+    await subject.handleDynamicCopy(
       DynamicCopyRequest(
         kind: DynamicShortcutKind.copyParagraphWith,
         target: TextTarget.body,
@@ -578,6 +687,49 @@ void main() {
       selection,
     );
     expect(copied, [1]);
+  });
+
+  test('paragraph shortcut waits for the current covered book ID', () async {
+    final cover = Completer<List<DafTextSource>>();
+    final copied = <int>[];
+    final state = tab.bloc.state as TextBookLoaded;
+    tab.bloc.emit(state.copyWith(book: state.book.copyWith(id: 103)));
+    final subject = _ParagraphSpy(
+      copied,
+      tab: tab,
+      settings: SettingsState.initial,
+      coveredText: (_, {forPrint = false}) async => (
+        text: '',
+        protection: BookProtection.none,
+        exclusiveBookLines: const <int>{},
+      ),
+      fallbackLine: () => 0,
+      showSegmentCommentary: (_) {},
+      openSidebarTab: (_) {},
+      verifiedSources: () => cover.future,
+    );
+    selection.begin(0, 0, 1);
+    final running = subject.handleDynamicCopy(
+      DynamicCopyRequest(
+        kind: DynamicShortcutKind.copyParagraphWith,
+        target: TextTarget.body,
+        profile: state.displayProfile(
+          target: TextTarget.body,
+          channel: TextChannel.copy,
+        ),
+      ),
+      selection,
+    );
+    expect(copied, isEmpty);
+    cover.complete([
+      DafCoveredTextSource(
+        const DafCoveredSource(104, _book, 1, 1, 'hash'),
+        1,
+        'ברכות ב.',
+      ),
+    ]);
+    await running;
+    expect(copied, isEmpty);
   });
 
   test('a new controller with the same ends is checked again', () async {
@@ -680,9 +832,8 @@ void main() {
       );
       // קליק על רש"י; הטיימר של 150ms עוד לא דיווח מקורות.
       selection.begin(0, 0, _rashiAt + 2);
-      subject.flush(selection);
       final state = tab.bloc.state as TextBookLoaded;
-      subject.handleDynamicCopy(
+      await subject.handleDynamicCopy(
         DynamicCopyRequest(
           kind: DynamicShortcutKind.copyParagraphWith,
           target: TextTarget.body,
@@ -971,6 +1122,7 @@ class _ParagraphSpy extends DafSelectionActions {
     required super.fallbackLine,
     required super.showSegmentCommentary,
     required super.openSidebarTab,
+    super.verifiedSources,
   });
 
   final List<int> copied;
