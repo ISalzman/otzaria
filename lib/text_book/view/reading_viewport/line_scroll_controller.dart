@@ -107,7 +107,12 @@ class _Target {
 }
 
 class LineScrollController {
-  LineScrollController({ReadingAnchor? initialAnchor}) {
+  /// [historyEntryOf] — הכותרת של שורה; מקום חדש באותה כותרת כמו המקום
+  /// האחרון בהיסטוריה מחליף אותו במקום להוסיף שורה.
+  LineScrollController({
+    ReadingAnchor? initialAnchor,
+    this._historyEntryOf,
+  }) {
     if (initialAnchor != null) {
       _pending = _Target.anchor(initialAnchor);
       _position.value = ReadingPosition.target(
@@ -139,6 +144,7 @@ class LineScrollController {
     back: null,
     forward: null,
   ));
+  final Object? Function(int line)? _historyEntryOf;
   final List<ReadingAnchor> _backAnchors = [];
   final List<ReadingAnchor> _forwardAnchors = [];
   final Object _historyOwner = Object();
@@ -174,18 +180,28 @@ class LineScrollController {
     if (stack.length > 50) stack.removeAt(0);
   }
 
-  void _rememberPosition({ReadingAnchor? destination}) {
+  void _rememberPosition({
+    ReadingAnchor? destination,
+    bool keepForward = false,
+  }) {
     if (_historyPaused) return;
     final anchor = captureAnchor();
     if (anchor == null || anchor == destination) return;
-    _push(_backAnchors, anchor);
-    _forwardAnchors.clear();
+    final last = _backAnchors.lastOrNull;
+    final entry = last == null ? null : _historyEntryOf?.call(anchor.line);
+    if (entry != null && identical(entry, _historyEntryOf!(last!.line))) {
+      _backAnchors.last = anchor;
+    } else {
+      _push(_backAnchors, anchor);
+    }
+    if (!keepForward) _forwardAnchors.clear();
     _publishHistory();
   }
 
-  /// נקודת חזרה אחת בתחילת גרירת פס גלילה או לחיצה על המסילה.
+  /// נקודת חזרה אחת בתחילת גרירת פס גלילה, לחיצה על המסילה או גלילה במקלדת.
+  /// זו גלילה ולא קפיצה, ולכן מסלול הקדימה נשמר כמו בגלגלת (issue #7279).
   void beginUserNavigation() {
-    _rememberPosition();
+    _rememberPosition(keepForward: true);
     _navigationEpoch.value++;
     _cancelRun();
   }
@@ -548,6 +564,21 @@ class LineScrollController {
     final segments = _segments;
     if (segments == null || segments.isEmpty || _external != null) return null;
     return lineCrossingViewportFraction(
+      segments,
+      positionsListener.itemPositions.value,
+      fraction,
+      measure: itemBoxes.lineExtent,
+    );
+  }
+
+  /// השורה שחוצה את הקו שבגובה [fraction] והחלק שלה שכבר עבר אותו; null
+  /// בלי תצוגה מדודה.
+  ({int line, double intraLineFraction})? pointCrossingViewport(
+    double fraction,
+  ) {
+    final segments = _segments;
+    if (segments == null || segments.isEmpty || _external != null) return null;
+    return pointCrossingViewportFraction(
       segments,
       positionsListener.itemPositions.value,
       fraction,

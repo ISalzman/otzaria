@@ -324,7 +324,7 @@ void main() {
       await subject.copy(marked);
       await subject.selectionChanged(marked, await marked.selectedSources());
     });
-    expect(await marked.selectedText(), 'א$_text');
+    expect(await marked.selectedText(includeMarks: true), 'א$_text');
     expect(copied.single.plainText, _text);
     expect(copied.single.htmlText, isNot(contains('א$_text')));
     // המיפוי לשורת הספר לא השתנה: השורה ידועה, ובלי עמודה מדויקת.
@@ -376,7 +376,14 @@ void main() {
       ..extend(0, 0, 4);
     await t.runAsync(() => actions().copy(selection));
     await t.pump();
-    expect(find.text(TextBookMessages.copyLimitedByPublisher(40)), findsOne);
+    expect(
+      find.text(
+        ui_snack.UiSnack.normalizeFinalPeriod(
+          TextBookMessages.copyLimitedByPublisher(40),
+        ),
+      ),
+      findsOne,
+    );
     ui_snack.UiSnack.hide();
     await t.pump(const Duration(seconds: 1));
   });

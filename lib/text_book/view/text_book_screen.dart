@@ -1,3 +1,4 @@
+import 'package:otzaria/text_book/utils/view_mode_preferences.dart';
 import 'package:otzaria/migration/models/alt_toc_structure.dart';
 import 'package:otzaria/widgets/navigation/book_view_fit_action.dart';
 import 'package:otzaria/widgets/layout/chrome_auto_hide.dart';
@@ -75,6 +76,7 @@ import 'package:otzaria/tzurat_hadaf/models/daf_reader_actions.dart';
 import 'package:otzaria/tzurat_hadaf/models/daf_reader_geometry.dart';
 import 'package:otzaria/tzurat_hadaf/repository/talmud_daf_availability.dart';
 import 'package:otzaria/tzurat_hadaf/utils/talmud_daf_index_map.dart';
+import 'package:otzaria/tzurat_hadaf/view/daf_toolbar_labels.dart';
 import 'package:otzaria/text_book/view/text_book_search_screen.dart';
 import 'package:otzaria/text_book/view/toc_navigator_screen.dart';
 import 'package:otzaria/text_book/view/widgets/nav_panel_tour_target.dart';
@@ -681,9 +683,6 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
         if (settings.fontSize != null) {
           textBookBloc.add(UpdateFontSize(settings.fontSize!));
         }
-        if (settings.commentatorsBelow != null) {
-          textBookBloc.add(ToggleSplitView(!settings.commentatorsBelow!));
-        }
         // ניקוד/פיסוק/טעמים ומצב רציף נטענים בתוך LoadContent, לפני הבנייה.
         break;
       }
@@ -702,7 +701,7 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
     textBookBloc.add(
       LoadContent(
         fontSize: settingsBloc.state.fontSize,
-        showSplitView: Settings.getValue<bool>('key-splited-view') ?? true,
+        showSplitView: ViewModePreferences.splitViewOf(widget.tab.book),
         removeNikud: settingsBloc.state.defaultRemoveNikud,
         preserveState: true,
         // בתצוגה משולבת, חלונית הצד תמיד סגורה
@@ -787,7 +786,9 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
     // even when showSplitView is already true and the bloc won't emit a new state
     // (TextBookLoaded uses Equatable, so a no-op ToggleSplitView is swallowed).
     widget.tab.openNotesTabNotifier.value++;
-    context.read<TextBookBloc>().add(const ToggleSplitView(true));
+    context.read<TextBookBloc>().add(
+      const ToggleSplitView(true, remember: false),
+    );
   }
 
   bool _isPersonalNotesPanelOpen(TextBookLoaded state) {
@@ -1042,15 +1043,14 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
                   return;
                 }
 
-                if (state.showPageShapeView) {
-                  // hasPrimaryFocus ולא hasFocus: ה-Focus הזה עוטף
-                  // את כל גוף המסך (כולל פאנל החיפוש), ו-hasFocus מחזיר true
-                  // גם כשצאצא (שדה החיפוש) ממוקד. unfocus כזה היה מסיר פוקוס
-                  // מכל התת-עץ ומבריח את הסמן משדה החיפוש בכל הקלדה. כאן
-                  // משחררים פוקוס רק אם ה-node הזה עצמו מחזיק בפוקוס.
-                  if (_bookContentFocusNode.hasPrimaryFocus) {
-                    _bookContentFocusNode.unfocus();
-                  }
+                // hasPrimaryFocus ולא hasFocus: ה-Focus הזה עוטף
+                // את כל גוף המסך (כולל פאנל החיפוש), ו-hasFocus מחזיר true
+                // גם כשצאצא (שדה החיפוש) ממוקד. unfocus כזה היה מסיר פוקוס
+                // מכל התת-עץ ומבריח את הסמן משדה החיפוש בכל הקלדה. כאן
+                // משחררים פוקוס רק אם ה-node הזה עצמו מחזיק בפוקוס.
+                if (state.showPageShapeView &&
+                    _bookContentFocusNode.hasPrimaryFocus) {
+                  _bookContentFocusNode.unfocus();
                   return;
                 }
 
@@ -1085,11 +1085,16 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
                   // ממקד את אזור הגלילה (ProgressiveScroll) דרך ה-requester
                   // שרשם CombinedView; הוא צאצא של ה-Focus הזה,
                   // לכן Ctrl+P/Home וכו' ממשיכים לעבוד. fallback ל-node הזה
-                  // אם אין requester (למשל צורת הדף).
+                  // אם אין requester. בצורת הדף ה-requester של SimpleTextViewer
+                  // ממקד את התוכן; בלעדיו הפוקוס נשאר חונה בשורש אחרי
+                  // שהתצוגה איבדה פוקוס (טאב תוסף ב-Windows), ו-Flutter לא
+                  // מבקש מהמערכת להחזיר את פוקוס החלון (issue #7323).
                   final didFocus =
                       _focusRepository?.requestTabContentFocus(widget.tab) ??
                       false;
-                  if (!didFocus) _bookContentFocusNode.requestFocus();
+                  if (!didFocus && !state.showPageShapeView) {
+                    _bookContentFocusNode.requestFocus();
+                  }
                 }
               });
 
@@ -1157,6 +1162,18 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
         builder: (context, _) => _buildReaderAppBar(context, state),
       );
 
+  /// תיאור "קדימה" (גם כפתור וגם שורה ב"עוד"), או null כשאין לאן להתקדם.
+  String? _forwardTooltip(BuildContext context, TextBookLoaded state) {
+    final forward = widget.tab.lines.history.value.forward;
+    if (forward == null) return null;
+    return historyTooltip(
+      context,
+      refFromTocList(forward.line, state.tableOfContents),
+      'מעבר קדימה',
+      'מעבר קדימה אל {place}',
+    );
+  }
+
   Widget _buildReaderAppBar(BuildContext context, TextBookLoaded state) {
     return AppTopBar(
       minCenterWidth: ReaderNavCenter.minTitleWidth,
@@ -1169,7 +1186,7 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
           priority: AppTopBarPriority.normal,
           menuAction: AppTopBarMenuAction(
             label: context.settingsText('חזרה למיקום הקודם'),
-            icon: FluentIcons.arrow_left_24_regular,
+            icon: FluentIcons.bookmark_24_regular,
             onPressed: widget.tab.lines.history.value.back == null
                 ? null
                 : () => unawaited(widget.tab.lines.goBack()),
@@ -1181,6 +1198,24 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
             compact: AppDensity.of(context).isCompact,
           ),
         ),
+        // "קדימה" צמוד ל"חזרה", כמו בדפדפן, ומופיע רק כשיש לאן להתקדם.
+        if (_forwardTooltip(context, state) case final forwardTooltip?)
+          AppTopBarItem(
+            priority: AppTopBarPriority.normal,
+            // ב"עוד" — אותה שורה כמו כשהכפתור היה בסרגל הפעולות.
+            menuAction: AppTopBarMenuAction(
+              label: forwardTooltip,
+              icon: FluentIcons.arrow_right_24_regular,
+              onPressed: () => unawaited(widget.tab.lines.goForward()),
+            ),
+            widget: BarButton.icon(
+              key: const ValueKey('reader-forward-location'),
+              icon: FluentIcons.arrow_right_24_regular,
+              tooltip: forwardTooltip,
+              onPressed: () => unawaited(widget.tab.lines.goForward()),
+              compact: AppDensity.of(context).isCompact,
+            ),
+          ),
         if (state.showPageShapeView)
           AppTopBarItem(
             // בחלונית צרה מאוד זה הראשון שעובר ל"עוד ⋮": הניווט והנעיצה קודמים.
@@ -1202,9 +1237,11 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
                   ? 'הדף הקודם'
                   : 'הדף/פרק הקודם',
               prevMinorTooltip: state.showFixedPageView
-                  ? 'הקודם'
+                  ? context.settingsText('העמוד הקודם')
                   : 'הקטע הקודם',
-              nextMinorTooltip: state.showFixedPageView ? 'הבא' : 'הקטע הבא',
+              nextMinorTooltip: state.showFixedPageView
+                  ? context.settingsText('העמוד הבא')
+                  : 'הקטע הבא',
               nextMajorTooltip: state.showFixedPageView
                   ? 'הדף הבא'
                   : 'הדף/פרק הבא',
@@ -1228,6 +1265,7 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
   ) {
     final isCompact = AppDensity.of(context).isCompact;
     return BarButton.icon(
+      key: const ValueKey('reader-page-shape-settings'),
       tooltip: context.settingsText('הגדרות תצוגת טורים'),
       icon: FluentIcons.settings_24_regular,
       compact: isCompact,
@@ -1424,7 +1462,6 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
     return ListenableBuilder(
       listenable: Listenable.merge([
         readerPluginToolbarListenable(context),
-        widget.tab.lines.history,
         ?DafReaderCommands.forTab(widget.tab),
       ]),
       builder: (context, _) => Consumer<ShamorZachorDataProvider>(
@@ -1445,20 +1482,6 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
                 }
               : null,
           actions: [
-            if (widget.tab.lines.history.value.forward case final forward?)
-              ActionButtonData.simple(
-                key: const ValueKey('reader-forward-location'),
-                icon: FluentIcons.arrow_right_24_regular,
-                tooltip: historyTooltip(
-                  context,
-                  refFromTocList(forward.line, state.tableOfContents),
-                  'מעבר קדימה',
-                  'מעבר קדימה אל {place}',
-                ),
-                onPressed: () => unawaited(widget.tab.lines.goForward()),
-                compact: AppDensity.of(context).isCompact,
-                actionId: ToolbarActionId.forwardLocation,
-              ),
             ..._buildDisplayOrderActions(context, state),
             ...buildReaderPluginActions(
               context,
@@ -1877,12 +1900,12 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
       ),
       previousAction: buildBookViewPreviousNavigationAction(
         widget: const SizedBox.shrink(),
-        tooltip: fixed ? 'הקודם' : 'הקטע הקודם',
+        tooltip: fixed ? context.settingsText('העמוד הקודם') : 'הקטע הקודם',
         onPressed: _onNavPreviousSegment,
       ),
       nextAction: buildBookViewNextNavigationAction(
         widget: const SizedBox.shrink(),
-        tooltip: fixed ? 'הבא' : 'הקטע הבא',
+        tooltip: fixed ? context.settingsText('העמוד הבא') : 'הקטע הבא',
         onPressed: _onNavNextSegment,
       ),
       lastAction: buildBookViewNextTocNavigationAction(
@@ -1999,9 +2022,9 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
               ? widget.tab.lastFixedPage?.viewHint
               : null),
     );
-    if (!isFixed && !isPage && isSplit != state.showSplitView) {
+    if (!isFixed && !isPage) {
       bloc.add(ToggleSplitView(isSplit));
-      await savePerBookDisplaySettings(context, state, showSplitView: isSplit);
+      await clearPerBookCommentaryPosition(state.book);
     }
     if (isFixed || isPage || isSplit) {
       tourCubit.recordInteraction(
@@ -2072,11 +2095,13 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
   List<ActionButtonData> _buildFixedPageActions(BuildContext context) {
     final commands = DafReaderCommands.forTab(widget.tab);
     final ready = commands?.ready == true;
+    final spreads = commands?.spreadsAllowed ?? true;
     final compact = AppDensity.of(context).isCompact;
+    String t(String hebrew) => context.settingsText(hebrew);
     return [
       ActionButtonData.simple(
         icon: FluentIcons.panel_right_24_regular,
-        tooltip: 'מפרשים, קישורים והערות',
+        tooltip: t(DafToolbarLabels.commentaryPane),
         compact: compact,
         actionId: ToolbarActionId.commentaryPane,
         onPressed: () => widget.tab.toggleCommentatorsPaneNotifier.value++,
@@ -2089,27 +2114,25 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
       ),
       ActionButtonData.split(
         icon: FluentIcons.book_open_24_regular,
-        tooltip: context.settingsText('תצוגת ספר'),
-        onPressed: ready && commands!.spreadsAllowed
-            ? commands.toggleBook
-            : null,
+        // בחלון צר הכפולות מבוטלות; התיאור מסביר למה במקום שינוי שקט.
+        tooltip: spreads
+            ? t(DafToolbarLabels.bookView)
+            : t(DafToolbarLabels.spreadsNeedWiderWindow),
+        onPressed: ready && spreads ? commands!.toggleBook : null,
         compact: compact,
+        selected: commands != null && commands.layout != DafBookLayout.single,
         actionId: ToolbarActionId.bookLayout,
         menuItems: [
-          for (final (layout, label) in [
-            (DafBookLayout.single, 'גלילה רציפה'),
-            (DafBookLayout.cover, 'כפולות עם שער נפרד'),
-            (DafBookLayout.pairs, 'כפולות מהעמוד הראשון'),
-          ])
+          for (final layout in DafBookLayout.values)
             ActionButtonData.simple(
               icon: commands?.layout == layout
                   ? FluentIcons.checkmark_24_regular
-                  : FluentIcons.book_open_24_regular,
-              tooltip: context.settingsText(label),
-              onPressed:
-                  ready &&
-                      (layout == DafBookLayout.single ||
-                          commands!.spreadsAllowed)
+                  : DafToolbarLabels.layoutIcon(layout),
+              tooltip: layout == DafBookLayout.single || spreads
+                  ? t(DafToolbarLabels.layout(layout))
+                  : '${t(DafToolbarLabels.layout(layout))} — '
+                        '${t(DafToolbarLabels.spreadsNeedWiderWindow)}',
+              onPressed: ready && (layout == DafBookLayout.single || spreads)
                   ? () => commands!.setLayout(layout)
                   : null,
               compact: compact,
@@ -2122,14 +2145,10 @@ class _TextBookViewerBlocState extends State<TextBookViewerBloc>
   List<ActionButtonData> _fixedPagePrintActions(BuildContext context) {
     final commands = DafReaderCommands.forTab(widget.tab);
     return [
-      for (final (kind, label) in [
-        (DafPrintKind.page, 'הדפס עמוד נוכחי'),
-        (DafPrintKind.spread, 'הדפס כפולה נוכחית'),
-        (DafPrintKind.range, 'הדפס טווח עמודים'),
-      ])
+      for (final kind in DafPrintKind.values)
         ActionButtonData.simple(
-          icon: FluentIcons.print_24_regular,
-          tooltip: context.settingsText(label),
+          icon: DafToolbarLabels.printIcon(kind),
+          tooltip: context.settingsText(DafToolbarLabels.printKind(kind)),
           compact: AppDensity.of(context).isCompact,
           onPressed: commands?.ready == true
               ? () => commands!.print(kind)
@@ -3081,17 +3100,13 @@ Future<void> _setFontSize(
   return setBookFontSize(context, context.read<TextBookBloc>(), state, size);
 }
 
-int _nextRescanRequestId = 0;
-
 /// מחכה לסריקה של ההקשה הזו: סריקה אחרת שרצה במקביל מסתיימת בנפרד.
 Future<void> _rescanPersonalBook(
   CustomFoldersBloc bloc,
   TextBook book,
   AppWindowKeys window,
 ) async {
-  // שלילי: המזהים החיוביים של תוספים ושל בקשות האינדוקס מגיעים גם הם
-  // ל-RefreshLibrary.requestIds.
-  final requestId = --_nextRescanRequestId;
+  final requestId = CustomFoldersBloc.nextUiScanRequestId();
   final done = bloc.stream.cast<CustomFoldersState?>().firstWhere(
     (state) => state?.completedScan?.requestId == requestId,
     orElse: () => null,

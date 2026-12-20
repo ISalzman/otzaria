@@ -267,11 +267,11 @@ class _CommentaryLinkItemState extends State<_CommentaryLinkItem> {
                     builder: (context, snapshot) {
                       String displayTitle =
                           snapshot.data ?? link.fallbackDisplayReference;
-                      final repeatsPrevious =
-                          previousLink != null &&
-                          displayTitle ==
-                              (previousSnapshot.data ??
-                                  previousLink.fallbackDisplayReference);
+                      final repeatsPrevious = commentaryTitleRepeatsPrevious(
+                        displayTitle: displayTitle,
+                        previousLink: previousLink,
+                        previousDisplayTitle: previousSnapshot.data,
+                      );
                       final showTitle =
                           !repeatsPrevious &&
                           (widget.shouldShowItemTitle?.call(displayTitle) ??
@@ -610,6 +610,11 @@ class _NotesCommentaryWidgetState extends State<_NotesCommentaryWidget> {
       hoverMode: true,
       displayProfile: widget.displayProfile,
       onOpen: () => _openAnchor(url),
+      onReportTarget: ContextMenuUtils.linkTargetReportAction(
+        context: context,
+        linkContext: linkTargetReportContextForText(widget.state, link),
+        fontSize: widget.fontSize,
+      ),
     );
   }
 

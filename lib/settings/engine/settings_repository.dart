@@ -79,8 +79,6 @@ class SettingsRepository {
   static const String keySidebarWidth = 'key-sidebar-width';
   static const String keyFacetFilteringWidth = 'key-facet-filtering-width';
   static const String keyExternalResultsFirst = 'key-external-results-first';
-  static const String keyShowPersonalNotesInSearch =
-      'key-show-personal-notes-in-search';
   static const String keyCommentaryPaneWidth = 'key-commentary-pane-width';
   static const String keyCalendarType = 'key-calendar-type';
   static const String keyCalendarDayTransition = 'key-calendar-day-transition';
@@ -88,6 +86,7 @@ class SettingsRepository {
       'key-calendar-twelve-hour-clock';
   static const String keySelectedCity = 'key-selected-city';
   static const String keyCalendarEvents = 'key-calendar-events';
+  static const String keyCalendarGoogleOutbox = 'key-calendar-google-outbox';
   static const String keyCopyWithHeaders = 'key-copy-with-headers';
   static const String keyCopyHeaderFormat = 'key-copy-header-format';
   static const String keyIsFullscreen = 'key-is-fullscreen';
@@ -214,6 +213,10 @@ class SettingsRepository {
   /// מסדים רשמיים שהמשתמש סירב להורדתם או הסיר (JSON).
   static const String keyDeclinedOfficialLibraries =
       'key-declined-official-libraries';
+
+  /// מסדים רשמיים שנצפה להם מניפסט חתום ותקין; רק אלה מוצעים להורדה (JSON).
+  static const String keyPublishedOfficialLibraries =
+      'key-published-official-libraries';
 
   /// ניסיונות זיהוי של עותק ידני כרשמי (JSON: נתיב ⇒ טביעת הקובץ ומועד).
   static const String keyOfficialAdoptionAttempts =
@@ -361,13 +364,13 @@ class SettingsRepository {
     keySidebarWidth,
     keyFacetFilteringWidth,
     keyExternalResultsFirst,
-    keyShowPersonalNotesInSearch,
     keyCommentaryPaneWidth,
     keyCalendarType,
     keyCalendarDayTransition,
     keyCalendarTwelveHourClock,
     keySelectedCity,
     keyCalendarEvents,
+    keyCalendarGoogleOutbox,
     keyCopyWithHeaders,
     keyCopyHeaderFormat,
     keyIsFullscreen,
@@ -423,6 +426,7 @@ class SettingsRepository {
     keyAttachedLibraryPendingUpdates,
     keyLastAttachedLibraryUpdateCheck,
     keyDeclinedOfficialLibraries,
+    keyPublishedOfficialLibraries,
     keyOfficialAdoptionAttempts,
     keyRejectedOfficialPackages,
     keyPersonalNotesCollapsedByDefault,
@@ -597,10 +601,6 @@ class SettingsRepository {
         keyExternalResultsFirst,
         defaultValue: false,
       ),
-      'showPersonalNotesInSearch': _settings.getValue<bool>(
-        keyShowPersonalNotesInSearch,
-        defaultValue: true,
-      ),
       'commentaryPaneWidth': _settings.getValue<double>(
         keyCommentaryPaneWidth,
         defaultValue: LayoutConstraints.commentaryPaneDefaultWidth,
@@ -620,6 +620,10 @@ class SettingsRepository {
       'selectedCity': _settings.getValue<String>(
         keySelectedCity,
         defaultValue: 'ירושלים',
+      ),
+      'calendarGoogleOutbox': _settings.getValue<String>(
+        keyCalendarGoogleOutbox,
+        defaultValue: '{}',
       ),
       'calendarEvents': _settings.getValue<String>(
         keyCalendarEvents,
@@ -986,10 +990,6 @@ class SettingsRepository {
     await _settings.setValue(keyExternalResultsFirst, value);
   }
 
-  Future<void> updateShowPersonalNotesInSearch(bool value) async {
-    await _settings.setValue(keyShowPersonalNotesInSearch, value);
-  }
-
   Future<void> updateCommentaryPaneWidth(double value) async {
     await _settings.setValue(keyCommentaryPaneWidth, value);
   }
@@ -1009,6 +1009,9 @@ class SettingsRepository {
   Future<void> updateSelectedCity(String value) async {
     await _settings.setValue(keySelectedCity, value);
   }
+
+  Future<void> updateCalendarGoogleOutbox(String value) =>
+      _settings.setValue(keyCalendarGoogleOutbox, value);
 
   Future<void> updateCalendarEvents(String eventsJson) async {
     await _settings.setValue(keyCalendarEvents, eventsJson);
@@ -1524,7 +1527,6 @@ class SettingsRepository {
     await _settings.setValue(keySidebarWidth, 300.0);
     await _settings.setValue(keyFacetFilteringWidth, 235.0);
     await _settings.setValue(keyExternalResultsFirst, false);
-    await _settings.setValue(keyShowPersonalNotesInSearch, true);
     await _settings.setValue(
       keyCommentaryPaneWidth,
       LayoutConstraints.commentaryPaneDefaultWidth,
@@ -1535,6 +1537,7 @@ class SettingsRepository {
     await _settings.setValue(keyCalendarTwelveHourClock, false);
     await _settings.setValue(keySelectedCity, 'ירושלים');
     await _settings.setValue(keyCalendarEvents, '[]');
+    await _settings.setValue(keyCalendarGoogleOutbox, '{}');
     await _settings.setValue(keyCopyWithHeaders, 'none');
     await _settings.setValue(keyCopyHeaderFormat, 'same_line_after_brackets');
     await _settings.setValue(keyIsFullscreen, false);

@@ -1,3 +1,4 @@
+import 'package:otzaria/text_book/utils/link_target_report.dart';
 import 'package:otzaria/widgets/navigation/search_result_navigator.dart';
 import 'package:otzaria/core/windowing/app_window_keys.dart';
 import 'package:otzaria/data/book_identity.dart';
@@ -114,6 +115,7 @@ import 'package:otzaria/text_book/utils/section_search_utils.dart';
 import 'package:otzaria/text_display/text_display_exports.dart';
 import 'package:otzaria/text_book/utils/inline_section_marks_loader.dart';
 import 'package:otzaria/text_book/utils/inline_section_markers.dart';
+import 'package:otzaria/text_book/utils/daf_heading_range.dart';
 import 'package:otzaria/text_book/utils/section_source_links.dart';
 import 'package:otzaria/text_book/view/reader_line/reader_line_item.dart';
 import 'package:otzaria/text_book/view/reader_line/reader_line_render.dart';
@@ -456,7 +458,12 @@ class _CombinedViewState extends State<CombinedView> {
   void _cancelPendingAnchorHover() {
     _anchorHoverTimer?.cancel();
     _anchorHoverGeneration++;
+    _dafHeadingPreview.cancel();
   }
+
+  /// כותרת דף נפתרת לכל העמוד באופן אסינכרוני; רק התשובה האחרונה מוצגת/נפתחת.
+  final _dafHeadingPreview = LatestDafHeadingSource();
+  final _dafHeadingOpen = LatestDafHeadingSource();
 
   /// סמן-האות שחלונית התצוגה שלו פתוחה כעת (שורה + אינדקס בשורה) — מודגש בטקסט
   /// כדי לקשר ויזואלית בין הסמן לחלונית.
@@ -508,6 +515,7 @@ class _CombinedViewState extends State<CombinedView> {
       activeIndex: lineIndex0 == _activeAnchorLine ? _activeAnchorIndex : null,
       notes: state.bookNotes.notesAt(lineIndex0),
       note: note,
+      baseTitle: state.book.title,
     );
   }
 
@@ -558,6 +566,7 @@ class _CombinedViewState extends State<CombinedView> {
 
   /// פתיחת יעד התצוגה המקדימה: חלונית מתאימה, או ספר עבור Linker.
   Future<void> _openPreviewDestination(Link link, {int? sourceLine}) async {
+    _dafHeadingOpen.cancel();
     LinkPreviewOverlay.dismiss(window: AppWindowKeys.of(context));
     if (!shouldOpenPreviewLinkInBook(link)) {
       if (sourceLine != null) {
@@ -637,6 +646,7 @@ class _CombinedViewState extends State<CombinedView> {
   }
 
   Future<void> _openLinkTarget(Link link) {
+    _dafHeadingOpen.cancel();
     LinkPreviewOverlay.dismiss(window: AppWindowKeys.of(context));
     return openLinkTarget(link, _openTab);
   }
@@ -647,6 +657,7 @@ class _CombinedViewState extends State<CombinedView> {
     Offset globalPosition, {
     required bool hoverMode,
     ({int line, int index})? activeAnchor,
+    Link? reportLink,
   }) {
     final state = _textBookBloc.state;
     final loaded = state is TextBookLoaded ? state : null;
@@ -659,6 +670,16 @@ class _CombinedViewState extends State<CombinedView> {
       removePunctuation: loaded?.commentaryRemovePunctuation,
       maxFontSize: widget.textSize,
       onOpen: () => _openLinkTarget(link),
+      onReportTarget: loaded == null
+          ? null
+          : ContextMenuUtils.linkTargetReportAction(
+              context: context,
+              linkContext: linkTargetReportContextForText(
+                loaded,
+                reportLink ?? link,
+              ),
+              fontSize: widget.textSize,
+            ),
       onDismissed: activeAnchor == null
           ? null
           : () => _setActiveAnchor(null, null),
@@ -681,12 +702,22 @@ class _CombinedViewState extends State<CombinedView> {
     });
     _cancelPendingAnchorHover();
     if (source != null) {
-      _openLinkTarget(source);
+      final heading = sectionHeadingFromUrl(url, widget.data);
+      _dafHeadingOpen.resolve(source, heading, (link) {
+        if (_isCurrentSectionSource(url, heading)) _openLinkTarget(link);
+      });
     } else {
       _openPreviewDestination(anchor!.link, sourceLine: anchor.line);
     }
     return true;
   }
+
+  bool _isCurrentSectionSource(String url, String? heading) =>
+      !_disposed &&
+      mounted &&
+      TickerMode.getValuesNotifier(context).value.enabled &&
+      _sectionSourceFromUrl(url) != null &&
+      sectionHeadingFromUrl(url, widget.data) == heading;
 
   Link? _sectionSourceFromUrl(String url) {
     final state = _textBookBloc.state;
@@ -772,6 +803,7 @@ class _CombinedViewState extends State<CombinedView> {
           target: () => reportTarget,
           fontSize: reportFontSize,
         ),
+        contentScrolls: true,
         contentBuilder: (_) => InlineBookNotePreviewContent(
           content: note,
           removeNikud: state.removeNikud,
@@ -793,6 +825,7 @@ class _CombinedViewState extends State<CombinedView> {
         context,
         globalPosition: globalPosition,
         hoverMode: hoverMode,
+        contentScrolls: true,
         contentBuilder: (_) => PersonalNotesListView(
           notes: notes,
           maxHeight: 220,
@@ -807,11 +840,23 @@ class _CombinedViewState extends State<CombinedView> {
       return;
     }
 
+    final source = _sectionSourceFromUrl(url);
+    if (source != null) {
+      final heading = sectionHeadingFromUrl(url, widget.data);
+      _dafHeadingPreview.resolve(source, heading, (link) {
+        if (_isCurrentSectionSource(url, heading)) {
+          _showLinkPreview(
+            link,
+            globalPosition,
+            hoverMode: hoverMode,
+            reportLink: source,
+          );
+        }
+      });
+      return;
+    }
     final anchor = _anchorLinkFromUrl(url);
-    final link =
-        _sectionSourceFromUrl(url) ??
-        anchor?.link ??
-        inlineLinkFromPreviewUrl(url);
+    final link = anchor?.link ?? inlineLinkFromPreviewUrl(url);
     if (link == null) return;
     _showLinkPreview(
       link,
@@ -1171,6 +1216,7 @@ class _CombinedViewState extends State<CombinedView> {
     _cancelCommentaryReveal();
     _lastLinkSelectionRequestId = 0;
     _cancelPendingAnchorHover();
+    _dafHeadingOpen.cancel();
     LinkPreviewOverlay.dismiss(window: AppWindowKeys.of(context));
     _activeAnchorLine = null;
     _activeAnchorIndex = null;

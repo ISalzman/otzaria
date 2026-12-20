@@ -2,7 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:otzaria/text_book/models/book_notes.dart';
 import 'package:otzaria/book_common/utils/commentators_menu.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show SelectedContent;
+import 'package:flutter/rendering.dart' show RenderCustomPaint, SelectedContent;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:otzaria/settings/engine/app_settings_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -33,6 +33,8 @@ import 'package:otzaria/text_book/view/selection/enhanced_gesture_detector.dart'
 import 'package:otzaria/text_book/view/selection/selection_sync_controller.dart';
 import 'package:otzaria/text_book/view/widgets/continuous_reading_paragraph.dart';
 import 'package:otzaria/text_display/text_display_exports.dart';
+import 'package:otzaria/theme/app_tokens.dart';
+import 'package:otzaria/widgets/feedback/edge_scrollbar_behavior.dart';
 import 'package:otzaria/widgets/misc/app_context_menu.dart';
 import 'package:otzaria/widgets/misc/link_context_menu_entry.dart';
 import 'package:otzaria/widgets/misc/link_preview_overlay.dart';
@@ -985,6 +987,163 @@ void main() {
     }
   }
 
+  // #7500: בחלונית ההערה (הערה מוטמעת והערות אישיות) פס הגלילה ישב בתוך
+  // ריווח החלונית — רחוק משוליה וצמוד לטקסט.
+  for (final pageShape in [false, true]) {
+    for (final personal in [false, true]) {
+      testWidgets(
+        'פס הגלילה בחלונית ${personal ? 'הערות אישיות' : 'הערה מוטמעת'} '
+        'בשולי החלונית: צורת הדף=$pageShape',
+        variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+        (tester) async {
+          addTearDown(LinkPreviewOverlay.dismiss);
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(1000, 700);
+          addTearDown(tester.view.reset);
+          final longText = List.filled(
+            40,
+            'הערת העורך על הגירסה בכתב יד.',
+          ).join(' ');
+          final loaded = _loadedState().copyWith(
+            content: const ['ראשונה שנייה<sup class="footnote-marker">א</sup>'],
+            bookNotes: (BookNotesBuilder()..add(0, 0, 'א', longText)).build(),
+            visibleIndices: const [0],
+            showPageShapeView: pageShape,
+          );
+          final textBloc = _RecordingTextBookBloc(loaded);
+          final tab = TextBookTab(
+            book: loaded.book,
+            index: 0,
+            blocOverride: textBloc,
+          );
+          addTearDown(tab.dispose);
+          final note = PersonalNote(
+            id: 'n1',
+            bookId: loaded.book.title,
+            lineNumber: 1,
+            displayTitle: 'ראשונה',
+            anchorText: 'ראשונה',
+            lastKnownLineNumber: 1,
+            status: PersonalNoteStatus.located,
+            content: longText,
+            contentPlain: longText,
+            contentFormat: PersonalNoteContentFormat.plain,
+            createdAt: DateTime(2026),
+            updatedAt: DateTime(2026),
+          );
+          final notesBloc = StubPersonalNotesBloc(
+            const PersonalNotesState.initial().copyWith(
+              bookId: loaded.book.title,
+              locatedNotes: personal ? [note] : const [],
+            ),
+          );
+          final settingsBloc = StubSettingsBloc(SettingsState.initial());
+          addTearDown(notesBloc.close);
+          addTearDown(settingsBloc.close);
+          // החלונית ב-overlay של האפליקציה, ולכן הספקים מעל MaterialApp.
+          await tester.pumpWidget(
+            MultiBlocProvider(
+              providers: [
+                BlocProvider<TextBookBloc>.value(value: textBloc),
+                BlocProvider<PersonalNotesBloc>.value(value: notesBloc),
+                BlocProvider<SettingsBloc>.value(value: settingsBloc),
+              ],
+              child: MaterialApp(
+                scrollBehavior: const EdgeScrollbarBehavior.right(),
+                home: Scaffold(
+                  body: pageShape
+                      ? SimpleTextViewer(
+                          content: loaded.content,
+                          fontSize: 18,
+                          openBookCallback: (_) {},
+                          isMainText: true,
+                        )
+                      : CombinedView(
+                          data: loaded.content,
+                          tab: tab,
+                          openBookCallback: (_) {},
+                          openLeftPaneTab: (_, {searchText}) {},
+                          textSize: 18,
+                          showCommentaryAsExpansionTiles: false,
+                        ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final scheme = personal ? 'otzaria://note?' : 'otzaria://book-note';
+          final text = tester
+              .widgetList<SmartTextWidget>(find.byType(SmartTextWidget))
+              .firstWhere((text) => text.text.contains(scheme));
+          final url = RegExp(r'href="([^"]+)"')
+              .allMatches(text.text)
+              .map((match) => match.group(1)!)
+              .firstWhere((url) => url.startsWith(scheme));
+          text.onAnchorHover!(url, const Offset(500, 100));
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.pumpAndSettle();
+
+          final content = personal
+              ? find.byType(PersonalNotesListView)
+              : find.byType(InlineBookNotePreviewContent);
+          final panel = tester.getRect(
+            find
+                .descendant(
+                  of: find.byKey(const ValueKey('link-preview-panel')),
+                  matching: find.byType(Material),
+                )
+                .first,
+          );
+          final bar = tester
+              .renderObjectList<RenderCustomPaint>(
+                find.descendant(
+                  of: content,
+                  matching: find.byType(CustomPaint),
+                ),
+              )
+              .singleWhere((r) => r.foregroundPainter is ScrollbarPainter);
+          final painter = bar.foregroundPainter! as ScrollbarPainter;
+          final thumbRight =
+              bar.localToGlobal(Offset(bar.size.width, 0)).dx -
+              painter.crossAxisMargin;
+          final body = tester.getRect(
+            find
+                .descendant(
+                  of: content,
+                  matching: personal
+                      ? find.byType(PersonalNoteContentView)
+                      : find.byType(SmartTextWidget),
+                )
+                .first,
+          );
+          final position = tester
+              .state<ScrollableState>(
+                find.descendant(of: content, matching: find.byType(Scrollable)),
+              )
+              .position;
+          // יש מה לגלול — אחרת אין פס.
+          expect(position.maxScrollExtent, greaterThan(0));
+          // האגודל בשולי החלונית, לא בתוך הריווח שלה.
+          expect(
+            panel.right - thumbRight,
+            AppTokens.scrollbarMargin,
+            reason: 'האגודל רחוק משולי החלונית',
+          );
+          // הטקסט שומר על ריווח החלונית משני הצדדים, והמרווח בינו לבין
+          // האגודל גדל.
+          expect(panel.right - body.right, AppTokens.spaceMD);
+          expect(body.left - panel.left, AppTokens.spaceMD);
+          expect(
+            thumbRight - painter.thickness - body.right,
+            greaterThan(AppTokens.scrollbarContentGap),
+            reason: 'האגודל צמוד לטקסט',
+          );
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    }
+  }
+
   group('shouldShowOpenLinksPaneEntry', () {
     test('מחזירה true כשיש קישורים וטאב הקישורים אינו פעיל', () {
       expect(
@@ -1060,19 +1219,6 @@ void main() {
         );
       },
     );
-
-    test('מחזירה true כשאזור חיצוני מקבל בעלות ויש לנו בחירה משלנו לנקות', () {
-      final selfOwner = Object();
-      final externalOwner = Object();
-      expect(
-        shouldClearSelectionOnExternalChange(
-          activeOwner: externalOwner,
-          selfOwner: selfOwner,
-          hasOwnSelection: true,
-        ),
-        isTrue,
-      );
-    });
 
     test(
       'הבעלות עוברת למפרש בזמן שיש בחירה בטקסט הראשי — מנקים, אך רק דרך '
@@ -1329,40 +1475,6 @@ void main() {
     });
   });
 
-  group('תרחישים חוצי-טאב בחלונית הצד', () {
-    test('"פתח מפרשים" מוצגת כשהחלונית פתוחה על טאב הקישורים', () {
-      expect(
-        shouldShowOpenCommentatorsPaneEntry(
-          hasSelectedCommentators: true,
-          showCommentaryAsExpansionTiles: false,
-          isCommentatorsTabActive: false,
-        ),
-        isTrue,
-      );
-    });
-
-    test('"פתח קישורים" מוצגת כשהחלונית פתוחה על טאב המפרשים', () {
-      expect(
-        shouldShowOpenLinksPaneEntry(
-          hasLinks: true,
-          isLinksTabActive: false,
-        ),
-        isTrue,
-      );
-    });
-
-    test('"פתח מפרשים" מסתתרת כשאין מפרשים נבחרים אפילו אם זמינים בספר', () {
-      expect(
-        shouldShowOpenCommentatorsPaneEntry(
-          hasSelectedCommentators: false,
-          showCommentaryAsExpansionTiles: false,
-          isCommentatorsTabActive: false,
-        ),
-        isFalse,
-      );
-    });
-  });
-
   testWidgets('disposing the view cancels its bloc subscriptions', (
     tester,
   ) async {
@@ -1562,6 +1674,93 @@ void main() {
       expect(target.index, 2);
       expect(linksPaneOpen, isFalse);
     });
+  }
+
+  // #7631: בחלונית הצפה של קישור לא הייתה דרך לדווח על יעד שגוי, אף שהפעולה
+  // קיימת בתפריטי הקישורים.
+  for (final pageShape in [false, true]) {
+    testWidgets(
+      'חלונית הקישור הצפה מציעה "דווח על יעד הקישור": צורת הדף=$pageShape',
+      (tester) async {
+        final link = Link(
+          heRef: 'בראשית לז, א',
+          index1: 1,
+          path2: 'בראשית',
+          index2: 1,
+          connectionType: 'reference',
+          anchorStart: 0,
+          anchorLabel: 'א',
+        );
+        final textBookBloc = _RecordingTextBookBloc(
+          _loadedState().copyWith(
+            links: [link],
+            linksByLine: {
+              1: [link],
+            },
+          ),
+        );
+        final personalNotesBloc = StubPersonalNotesBloc(
+          const PersonalNotesState.initial(),
+        );
+        final settingsBloc = StubSettingsBloc(SettingsState.initial());
+        final tab = TextBookTab(book: TextBook(title: 'ספר בדיקה'), index: 0);
+        addTearDown(textBookBloc.close);
+        addTearDown(personalNotesBloc.close);
+        addTearDown(settingsBloc.close);
+        addTearDown(tab.dispose);
+        addTearDown(LinkPreviewOverlay.dismiss);
+
+        await tester.pumpWidget(
+          MultiBlocProvider(
+            providers: [
+              BlocProvider<TextBookBloc>.value(value: textBookBloc),
+              BlocProvider<PersonalNotesBloc>.value(value: personalNotesBloc),
+              BlocProvider<SettingsBloc>.value(value: settingsBloc),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: pageShape
+                    ? SimpleTextViewer(
+                        content: const ['שורה א'],
+                        fontSize: 18,
+                        openBookCallback: (_) {},
+                        isMainText: true,
+                      )
+                    : CombinedView(
+                        data: const ['שורה א'],
+                        openBookCallback: (_) {},
+                        openLeftPaneTab: (_, {searchText}) {},
+                        textSize: 18,
+                        showCommentaryAsExpansionTiles: false,
+                        tab: tab,
+                      ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        const url = 'otzaria://anchor?ref=0_0';
+        final smartText = tester
+            .widgetList<SmartTextWidget>(find.byType(SmartTextWidget))
+            .firstWhere((widget) => widget.text.contains(url));
+        smartText.onAnchorHover!(url, const Offset(100, 100));
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+
+        final preview = tester.widget<LinkHoverPreviewContent>(
+          find.byType(LinkHoverPreviewContent),
+        );
+        expect(preview.link, same(link));
+        expect(find.byTooltip('דווח על יעד הקישור'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('דווח על יעד הקישור'));
+        await tester.pump();
+        expect(find.byType(LinkHoverPreviewContent), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+    );
   }
 
   testWidgets('כניסה חוזרת לעוגן הפעיל אינה בונה מחדש את הפופאפ', (
@@ -1853,7 +2052,8 @@ void main() {
     });
 
     test('לא משנה טקסט כשכל ההעדפות מאפשרות הצגה מלאה', () {
-      const text = 'א$niqqudבג';
+      // ניקוד, טעם, פיסוק, שם הוי"ה וסמן הערה — כל מה שפרופיל יכול להסתיר.
+      const text = 'א$niqqud$taamבג, יהוה!<sup class="footnote-marker">א</sup>';
       final result = applyDisplayTextPreferences(text: text, profile: showAll);
       expect(result, text);
     });

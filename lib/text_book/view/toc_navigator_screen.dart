@@ -472,10 +472,8 @@ class _TocViewerState extends State<TocViewer>
           final selected = selectedIndex == entry.index;
           if (tile != null && tileSelected == selected) return tile!;
           tileSelected = selected;
-          // הלחיצה תמיד מנווטת; שורה סגורה גם נפתחת, ושורה פתוחה ופעילה גם
-          // מכווצת.
-          final toggleOnTap =
-              hasChildren && !showFullText && (!isExpanded || selected);
+          // הלחיצה תמיד מנווטת, ובשורה עם ילדים גם פותחת או סוגרת.
+          final toggleOnTap = hasChildren && !showFullText;
           return tile = AppContextMenuRegion(
             menuBuilder: (context, _) {
               final state = context.read<TextBookBloc>().state;
@@ -695,6 +693,7 @@ class _TocViewerState extends State<TocViewer>
           final delegate = NavPanelSearchDelegate(
             controller: searchController,
             hintText: 'איתור כותרת',
+            icon: OtzariaIcons.search_in_titles_24_regular,
             focusNode: widget.focusNode,
             onChanged: _onSearchChanged,
             onSubmitted: (_) {

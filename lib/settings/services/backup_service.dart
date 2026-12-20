@@ -6,6 +6,7 @@ import 'dart:math' show min;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:hive_ce/hive.dart';
 import 'package:path/path.dart' as p;
+import 'package:otzaria/tzurat_hadaf/repository/talmud_daf_availability.dart';
 import 'package:otzaria/settings/engine/app_settings_store.dart';
 import 'package:otzaria/search/search_defaults.dart';
 import 'package:logging/logging.dart';
@@ -337,6 +338,8 @@ class BackupService {
         'הרשימה עצמה נשמרת בהגדרות',
     'index': 'אינדקס החיפוש, נבנה מחדש מהספרים',
     'library_update_cache': 'קאש הורדות זמני',
+    'library_release_cache':
+        'מטמון רשימות ה-releases והמניפסטים של עדכון הספרייה; נבנה מחדש מהרשת',
     'pending_library_changes':
         '"מה חדש בספרים" שהורד או נמסר מהמעדכן הלא-מקוון וטרם הוצג; '
         'שייך לעדכון הספרייה במכשיר זה',
@@ -374,7 +377,6 @@ class BackupService {
   static const Set<String> nonPortableSettingsKeys = {
     // מצב ממשק רגעי — לא בחירה של המשתמש.
     SettingsRepository.keyIsFullscreen,
-    'key-splited-view',
     'key-sidebar-tab-index-combined',
     'key-sidebar-tab-index-pending',
     'key-last-search-typing',
@@ -385,6 +387,7 @@ class BackupService {
     SettingsRepository.keyOfficialAdoptionAttempts,
     SettingsRepository.keyRejectedOfficialPackages,
     // חותמות זמן ומזהים תפעוליים: שחזור ערך ישן מבלבל את התזמון.
+    SettingsRepository.keyCalendarGoogleOutbox,
     'key-last-auto-backup',
     _kLastPartialAutoBackupKey,
     SettingsRepository.keyCalendarEventNotificationIds,
@@ -393,6 +396,8 @@ class BackupService {
     // אסימון גישה חי ליומן Google — אין להטמיע אותו בקובץ גיבוי נייד.
     // ההתחברות נדרשת מחדש ביעד, ושאר הגדרות היומן משוחזרות.
     SettingsRepository.keyGoogleCalendarCredentialsJson,
+    // מיפוי ספרים לקבוצות מהדורות, נגזר ממסד הספרים ונבנה מחדש.
+    TalmudDafAvailability.groupsSettingsKey,
     HiddenLibraryStore.pendingIndexReconciliationSetting,
     HiddenLibraryStore.pendingVisibilityIndexSetting,
     // הסכמה לשליחת נתוני שימוש ניתנת לכל התקנה בנפרד, לא משוחזרת מגיבוי.
@@ -515,6 +520,7 @@ class BackupService {
   @visibleForTesting
   static bool isNonSettingKey(String key) =>
       key == SettingsRepository.keyAttachedLibraryPortableMigration ||
+      key == SettingsRepository.keyPublishedOfficialLibraries ||
       key == FindRefPreferenceStore.scoresKey ||
       key == FindRefPreferenceStore.queriesKey ||
       _nonSettingKeyPrefixes.any(key.startsWith);
@@ -1060,6 +1066,7 @@ class BackupService {
       // בייבוא ממזג ההגדרות אינן נכנסות כלל: נתיב הספרייה, נתיב מסד הנתונים
       // והתיקיות המותאמות מתארים את המכשיר שממנו הגיע הקובץ, לא את זה.
       if (!isMerge) {
+        settings.remove(SettingsRepository.keyCalendarGoogleOutbox);
         await _restoreSettings(settings);
         if (settings.containsKey(HiddenLibraryStore.bookKeysSetting) ||
             settings.containsKey(HiddenLibraryStore.categoryPathsSetting)) {
