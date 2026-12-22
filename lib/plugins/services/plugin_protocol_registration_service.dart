@@ -314,6 +314,8 @@ class PluginProtocolRegistrationService {
       'GenericName=Hebrew Library',
       'Name=Otzaria',
       'Name[he]=אוצריא',
+      'Comment=A Jewish books library',
+      'Comment[he]=ספריית ספרי קודש',
       'Exec=$executable %u',
       'Terminal=false',
       'MimeType=${mimeTypes.join(';')};',
