@@ -3,6 +3,9 @@ name: "Build for Crostini"
 permissions:
   contents: read
 
+env:
+  OFFICIAL_PRODUCTION: 'false'
+
 on:
   workflow_dispatch:
     inputs:
@@ -112,7 +115,7 @@ jobs:
           LIBRARY_PATH: /opt/wpe-sdk/lib
           LD_LIBRARY_PATH: /opt/wpe-sdk/lib
           PKG_CONFIG_PATH: /opt/wpe-sdk/lib/pkgconfig
-        run: flutter build linux --release "--dart-define=OTZARIA_BUILD_COMMIT=$(git rev-parse --short=12 HEAD)" "--dart-define=OTZARIA_DISTRIBUTION_BUILD=false"
+        run: flutter build linux --release "--dart-define=OTZARIA_BUILD_COMMIT=$(git rev-parse --short=12 HEAD)" "--dart-define=OTZARIA_DISTRIBUTION_BUILD=$OFFICIAL_PRODUCTION"
 
       - name: Prepare app bundle
         if: matrix.target == 'app'
