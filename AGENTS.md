@@ -291,12 +291,12 @@ not the patch, so `flutter --version` cannot tell them apart. Debug and Profile 
 design (`nativeModeScope`).
 
 - **Use the pinned SDK.** Download `flutter-otzaria-3.50.1-windows-<arch>-native-test-candidate.zip` from the
-  `palmoni5/flutter` release `otzaria-3.50.1-sdk.1`, check its SHA-256 against `architectures.<arch>.sdkArchive`
+  `palmoni5/flutter` release `otzaria-3.50.1-sdk.2`, check its SHA-256 against `architectures.<arch>.sdkArchive`
   in `releases.json`, extract it outside the repo and put its `bin` first on `PATH` for Otzaria builds. CI installs
   the same SDK with `tool/ci/setup_flutter_sdk.py` and verifies it with `.github/actions/patched-flutter-engine`.
 - **Engine only.** On an existing stock 3.50.1 SDK, replace the four `flutter_windows.dll*` files in
   `<flutter>/bin/cache/artifacts/engine/windows-<arch>-release/` with those in
-  `flutter_windows-windows-<arch>-release.zip` from release `otzaria-3.50.1-native.1` (archive SHA-256 under
+  `flutter_windows-windows-<arch>-release.zip` from release `otzaria-3.50.1-native.2` (archive SHA-256 under
   `architectures.<arch>.engineArchive`). Keep the originals to switch back.
 - **The build checks it.** The Release install step (`tool/ci/check_flutter_engine.cmake`) hashes the bundled DLL
   and prints `otzaria: warning OTZENGINE: flutter_windows.dll is not the pinned patched engine` when it differs. It
@@ -627,7 +627,7 @@ The commit status `CI required` (`ci_required.yml`) is the check a merge into `d
 
 A failed run is retried once (except Analyze and the guards); a job that then passes is logged in the open `flaky-ci` issue, and a repeated failure moves the PR to draft. Flutter Tests also runs on every push to `dev`: a commit that fails twice there, after a green one, gets a revert PR from Otzaria Bot. A merge commit reverts its whole PR; a single-parent commit (including squash or rebase) reverts only that commit, never an inferred range based on the original PR's commit count.
 
-The `automerge` label (added by someone with write access) merges the PR with a merge commit as Otzaria Bot once every check passed, including `CI result` and the `CI required` status. Merges share one queue; after a merge, the same job goes on to every other labelled PR that is ready, so a batch does not wait for a runner per PR. Merges normally require a successful completed CI run on an ancestor of the current `dev` SHA; a newer retry still blocks merging. If the latest completed `dev` CI failed, timed out or was cancelled, an approved PR targeting `dev` may recover it only when its fully tested head contains the current `dev` SHA, with no automatic rebase. Checks from different workflows remain distinct; only superseded runs of the same workflow and event are replaced. The bot first rebases a branch that is behind and merges it in a later run, once CI passed on the rebased head (its push keeps `run-ci`). Any push by a person removes `automerge`.
+The `automerge` label (added by someone with write access) merges the PR with a merge commit as Otzaria Bot once every check passed, including `CI result` and the `CI required` status. One job merges at a time, and every run checks every labelled PR, so one waiting run is enough and a newer one replaces it. `automerge.yml` listens to `CI required` (which runs after every PR check and label) and to Flutter Tests on `dev`, not to the PR: a replaced run would stay on it as cancelled. Merges normally require a successful completed CI run on an ancestor of the current `dev` SHA; a newer retry still blocks merging. If the latest completed `dev` CI failed, timed out or was cancelled, an approved PR targeting `dev` may recover it only when its fully tested head contains the current `dev` SHA, with no automatic rebase. Checks from different workflows remain distinct; only superseded runs of the same workflow and event are replaced. The bot first rebases a branch that is behind and merges it in a later run, once CI passed on the rebased head (its push keeps `run-ci`). Merging one PR leaves the others behind again, so only one PR per base is rebased at a time: the lowest-numbered ready PR, and only when no other labelled PR that contains the current base is still being tested. Any push by a person removes `automerge`.
 
 ## Keeping a Branch Up to Date
 
