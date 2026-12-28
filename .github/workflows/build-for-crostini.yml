@@ -93,18 +93,17 @@ jobs:
         uses: ./.github/actions/fetch-biographies
 
       - name: Prepare Flutter dependencies
+        shell: bash
         run: |
           flutter pub get --enforce-lockfile
 
-          # Generate the settings .g.dart files: search index + translation catalog.
+      - name: Build search engine from source
+        uses: ./.github/actions/seforim-engine-from-source
+
+      - name: Generate the settings .g.dart files (search index + translation catalog)
+        run: |
           dart run tool/generate_search_index.dart
           dart run tool/generate_settings_l10n.dart
-
-      - name: Ensure search engine is built from source
-        run: |
-          # Enable building the search engine from source
-          #printf '%s\n' 'use_precompiled_binaries: false' > cargokit_options.yaml
-          printf '%s\n' '' 'hooks:' '  user_defines:' '    otzaria_search_engine:' '      build_from_source: true' >> pubspec.yaml
 
       - name: Build Linux app
         shell: bash
@@ -116,6 +115,11 @@ jobs:
           LD_LIBRARY_PATH: /opt/wpe-sdk/lib
           PKG_CONFIG_PATH: /opt/wpe-sdk/lib/pkgconfig
         run: flutter build linux --release "--dart-define=OTZARIA_BUILD_COMMIT=$(git rev-parse --short=12 HEAD)" "--dart-define=OTZARIA_DISTRIBUTION_BUILD=$OFFICIAL_PRODUCTION"
+
+      - name: Verify that the search engine loads on Bookworm
+        env:
+          FLUTTER_BUILD_DIR: build/linux/${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}/release
+        run: bash tool/ci/check_linux_search_library.sh "${FLUTTER_BUILD_DIR}/bundle/lib/libseforim_search_native.so"
 
       - name: Prepare app bundle
         if: matrix.target == 'app'
