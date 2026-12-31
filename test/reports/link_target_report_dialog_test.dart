@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -63,6 +64,7 @@ import 'package:otzaria/widgets/misc/link_context_menu_entry.dart';
 import 'package:otzaria/widgets/misc/link_preview_overlay.dart';
 import 'package:otzaria/widgets/smart_text/smart_text_widget.dart';
 import 'package:path/path.dart' as path;
+import 'package:sqlite3/sqlite3.dart' as sqlite3;
 
 import '../test_helpers/memory_cache_provider.dart';
 import '../support/golden_fonts.dart';
@@ -370,6 +372,10 @@ class _Harness {
         // PDF link previews can still have a real worker request in flight.
         // Finish closing it before testWidgets checks for pending timers.
         await finishPreviewReads();
+        // דיווח שנפתח מהתצוגה המקדימה אינו ב-pendingReports, וכתיבת הטיוטה
+        // שלו ממשיכה באזור השעון המדומה: בלי קידום כאן flushWrites ב-tearDown
+        // היה ממתין לה לנצח.
+        await reportIo<void>(tester, UserStateDatabase.instance.flushWrites);
         await reportIo<void>(tester, SqliteDataProvider.instance.dispose);
       } finally {
         await reportIo(
@@ -379,6 +385,17 @@ class _Harness {
       }
     }
   }
+}
+
+Future<void> _chooseLinkProblem(WidgetTester tester, String label) async {
+  final option = find.descendant(
+    of: find.byKey(const ValueKey('link-problem-choice')),
+    matching: find.text(label),
+  );
+  await tester.ensureVisible(option);
+  await tester.pumpAndSettle();
+  await tester.tap(option);
+  await tester.pump();
 }
 
 Future<String> _seedLibrary(Directory directory) async {
@@ -768,6 +785,107 @@ void main() {
     },
   );
 
+  // #7976 סעיף 3: אפשר לדווח שקישור שגוי בלי לדעת את היעד הנכון. סוג
+  // הבעיה נשלח כשדה link_problem (חוזה §2.6.1), בלי יעד.
+  for (final (choice, expectedProblem) in [
+    ('זה לא קישור', LinkTargetReportData.notALink),
+    ('קישור לא נכון', LinkTargetReportData.wrongTarget),
+  ]) {
+    reportTest('"$choice" is queued without a proposed target', (
+      tester,
+      harness,
+    ) async {
+      await Settings.setValue<bool>(SettingsRepository.keyOfflineMode, true);
+      await Settings.setValue<String>(
+        SettingsRepository.keyErrorReportSenderEmail,
+        'qa@example.com',
+      );
+      await harness.open(_capture());
+      final send = find.widgetWithText(ActionButton, 'שמור בתור לאוצריא');
+      expect(tester.widget<ActionButton>(send).onPressed, isNull);
+
+      await _chooseLinkProblem(tester, choice);
+      expect(
+        find.byKey(const ValueKey('link-proposed-target-field')),
+        findsNothing,
+        reason: 'A target is asked only for "set the right target"',
+      );
+      expect(tester.widget<ActionButton>(send).onPressed, isNotNull);
+      await tester.ensureVisible(send);
+      await tester.tap(send);
+      await finishReportDialog(
+        tester,
+        dialog: find.byType(TabbedReportDialog),
+        reporting: harness.pendingReports.last,
+      );
+      final queued = (await reportIo(
+        tester,
+        () => DirectErrorReportService().getPendingReports(),
+      )).single;
+      expect(queued.reportKind, DirectErrorReportKind.linkTarget);
+      expect(queued.linkTarget!.linkProblem, expectedProblem);
+      expect(queued.linkTarget!.proposedTarget, isNull);
+      expect(queued.toApiPayload()['link_problem'], expectedProblem);
+      expect(queued.toApiPayload().containsKey('proposed_target'), isFalse);
+      expect(queued.linkTarget!.context['targetLines']['last'], 13);
+    });
+  }
+
+  reportTest('the right-target choice still requires a target', (
+    tester,
+    harness,
+  ) async {
+    await Settings.setValue<bool>(SettingsRepository.keyOfflineMode, true);
+    await Settings.setValue<String>(
+      SettingsRepository.keyErrorReportSenderEmail,
+      'qa@example.com',
+    );
+    await harness.open(_capture());
+    final send = find.widgetWithText(ActionButton, 'שמור בתור לאוצריא');
+    await _chooseLinkProblem(tester, 'זה לא קישור');
+    await _chooseLinkProblem(tester, 'הגדרת היעד הנכון');
+    expect(tester.widget<ActionButton>(send).onPressed, isNull);
+    await tester.enterText(
+      find.byKey(const ValueKey('link-proposed-target-field')),
+      'יעד אחר, סעיף ג',
+    );
+    await tester.pump();
+    expect(tester.widget<ActionButton>(send).onPressed, isNotNull);
+    await harness.saveAndClose();
+  });
+
+  reportTest('the link problem choice survives draft restore', (
+    tester,
+    harness,
+  ) async {
+    final dialog = await harness.open(_capture());
+    final id = dialog.draft!.id;
+    await tester.enterText(
+      find.byKey(const ValueKey('link-proposed-target-field')),
+      'יעד שנכתב קודם',
+    );
+    await _chooseLinkProblem(tester, 'קישור לא נכון');
+    await harness.saveAndClose();
+    final saved = (await reportIo(
+      tester,
+      () => ReportDraftStore.instance.read(id),
+    ))!;
+    final restored = await harness.resume(saved);
+    expect(restored.draft!.state.form['linkProblem'], 'wrongTarget');
+    expect(
+      find.byKey(const ValueKey('link-proposed-target-field')),
+      findsNothing,
+    );
+    await _chooseLinkProblem(tester, 'הגדרת היעד הנכון');
+    final input = tester.widget<EditableText>(
+      find.descendant(
+        of: find.byKey(const ValueKey('link-proposed-target-field')),
+        matching: find.byType(EditableText),
+      ),
+    );
+    expect(input.controller.text, 'יעד שנכתב קודם');
+  });
+
   reportTest(
     'future queue records stay visible while a link proposal is edited',
     (tester, harness) async {
@@ -857,6 +975,64 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  // #7976: דיווח "זה לא קישור" בתור נערך עם אותה בחירה, בלי שדה יעד.
+  reportTest('a queued "not a link" report is edited with its choice', (
+    tester,
+    harness,
+  ) async {
+    final previousInline = UserStateDatabase.debugWriteInline;
+    UserStateDatabase.debugWriteInline = true;
+    addTearDown(() => UserStateDatabase.debugWriteInline = previousInline);
+    final fixture = buildLinkTargetReport();
+    final original = fixture.copyWith(
+      linkTarget: LinkTargetReportData(
+        context: fixture.linkTarget!.context,
+        proposedTarget: null,
+        linkProblem: LinkTargetReportData.notALink,
+      ),
+    );
+    final service = DirectErrorReportService();
+    await reportIo(tester, () => service.queueReport(original));
+    await harness.mount(
+      content: const SingleChildScrollView(
+        child: ErrorReportsPanel(isOfflineMode: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ניהול דיווחים שמורים'));
+    await tester.pumpAndSettle();
+    final edit = find.text('ערוך');
+    await tester.ensureVisible(edit);
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('link-problem-choice')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('book-report-edit-proposed-target')),
+      findsNothing,
+      reason: 'A target is asked only for "set the right target"',
+    );
+    await _chooseLinkProblem(tester, 'קישור לא נכון');
+    await tester.tap(find.text('שמור'));
+    for (
+      var i = 0;
+      i < 100 && find.text('עריכת דיווח שמור').evaluate().isNotEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.text('עריכת דיווח שמור'), findsNothing);
+    final updated = (await reportIo(
+      tester,
+      service.getPendingReportsSnapshot,
+    )).reports.single;
+    expect(updated.linkTarget!.linkProblem, LinkTargetReportData.wrongTarget);
+    expect(updated.linkTarget!.proposedTarget, isNull);
+    expect(tester.takeException(), isNull);
+  });
 
   reportTest(
     'reader capture during widget build tolerates a long source and explains report limits',
@@ -1323,6 +1499,70 @@ void main() {
       await harness.close();
     }
   });
+
+  // #5216: אחרי סיום גוף הבדיקה איש אינו מקדם את השעון המדומה, ולכן כתיבת
+  // טיוטה שהסגירה התחילה ושה-isolate שלה איטי נתקעת, ו-flushWrites ב-tearDown
+  // ממתין לה לנצח (10 דקות ב-CI).
+  testWidgets(
+    'closing the fixture waits for a slow draft write of a preview report',
+    (
+      tester,
+    ) async {
+      final harness = _Harness(tester);
+      final userState = sqlite3.sqlite3.open(
+        path.join(directory.path, 'user_state.db'),
+      );
+      var draftId = '';
+      Timer? unlock;
+      var locked = false;
+      try {
+        await harness.mount();
+        // כמו כפתור הדיווח שבתצוגה המקדימה: הדיווח אינו ב-pendingReports.
+        unawaited(
+          ErrorReportHelper.showLinkTargetReportDialog(
+            context: harness.context,
+            linkContext: _capture(),
+            fontSize: 20,
+          ),
+        );
+        await waitForReportDialog(
+          tester,
+          dialog: find.byType(TabbedReportDialog),
+        );
+        draftId = tester
+            .widget<TabbedReportDialog>(find.byType(TabbedReportDialog))
+            .draft!
+            .id;
+        // החיבור הראשי והטבלאות קיימים לפני הנעילה.
+        await reportIo(tester, () => ReportDraftStore.instance.read(draftId));
+        int revision() =>
+            userState.select(
+                  'SELECT revision FROM report_drafts WHERE id = ?',
+                  [
+                    draftId,
+                  ],
+                ).firstOrNull?['revision']
+                as int? ??
+            0;
+        final before = revision();
+        // הכתיבה שהסגירה מתחילה ממתינה לנעילה הזו בזמן אמת, כמו דיסק איטי.
+        userState.execute('BEGIN EXCLUSIVE');
+        locked = true;
+        unlock = Zone.root.createTimer(const Duration(seconds: 1), () {
+          userState.execute('ROLLBACK');
+          locked = false;
+        });
+        await harness.close();
+        expect(revision(), before + 1);
+      } finally {
+        unlock?.cancel();
+        if (locked) userState.execute('ROLLBACK');
+        // גם כשהבדיקה נכשלת, הכתיבה נגמרת כאן ולא תוקעת את ה-tearDown.
+        await reportIo(tester, UserStateDatabase.instance.flushWrites);
+        userState.dispose();
+      }
+    },
+  );
 
   reportTest('closing an unedited seed saves it as an ordinary local draft', (
     tester,
